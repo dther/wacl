@@ -1,3 +1,11 @@
+// FIXME(dther) I'm renaming these! We're calling 'em *BridgeChannels!*
+// That's the user-facing JS name.
+// "BridgeChan" will be the name of the lower-level object
+// that's implemented in C, and which the Tcl side will see
+// as a `chan`-shaped object.
+// So, every `SurfTclChan` should become `SurfTcl_BridgeChan`.
+// "SurfTcl_" only because C doesn't have namespacing.
+
 /*
  * surftclChan.c — the surftcl channel: a byte FIFO between the page and the
  * interpreter, implemented as a C channel type.

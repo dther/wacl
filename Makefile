@@ -53,6 +53,14 @@ SURFTCLEXPORTS = \
         _SurfTcl_ChanCloseFromJs,\
         _SurfTcl_ChanExists,\
         _SurfTcl_ChanNames,\
+        _SurfTcl_InitJsStringObj,\
+        _SurfTcl_GetJsStringObjRep,\
+        _SurfTcl_ReleaseJsStringObj,\
+        _SurfTcl_EvalObj,\
+        _SurfTcl_GetReturnOptions,\
+        _SurfTcl_GetErrorCode,\
+        _SurfTcl_GetErrorInfo,\
+        _SurfTcl_ReleaseReturnOptions,\
         _malloc,\
         _free\
     "

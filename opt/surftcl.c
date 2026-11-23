@@ -39,9 +39,11 @@ static Tcl_HashTable surftclJsRegistry;
 static int           surftclJsRegistryInited = 0;
 
 /* Result side channel — written by the JS shim, read by surftcl_JsCallCmd. */
+// ----
+// FIXME(dther) this is sort of absurd. If we're going to make a new Tcl_Obj every time anyway, we can have these be owned by SurfTcl_JsCallCmd and passed as pointers,
+// not floating around in the wind as free state.
 static Tcl_Obj *surftclJsResultValue     = NULL;  /* owned ref, or NULL */
 static Tcl_Obj *surftclJsResultErrorCode = NULL;  /* owned ref, or NULL */
-
 static void
 surftcl_JsResetResult(void)
 {
@@ -73,7 +75,79 @@ SurfTcl_AppendJsErrorCodeElement(const char *s)
     Tcl_ListObjAppendElement(NULL, surftclJsResultErrorCode,
                              Tcl_NewStringObj(s ? s : "", -1));
 }
+// -----
 
+// FIXME(dther) okay, here's the deal: we *do* need to have a buffer for results, and also arguments.
+// In fact, we need a buffer for possibly __every string that's passed between JS and Tcl.__
+// Emscripten handles string arguments by pushing them onto the stack, which isn't long enough
+// to accomodate long strings, like Tcl scripts or JSON blobs, which are common things to pass as arguments in Tcl.
+// I think the right way to handle this is that the JS side should be able to create Tcl_Objs in a constrained manner,
+// using Tcl_NewObj and Tcl_AttemptSetObjLength, which is a way of asking for a Tcl_Obj of a specific size to use as a buffer.
+// They should be immutable and copy-on-write.
+
+// XXX All of the below "JsStringObj" functions should be wrapped up in like, one function/class on the JS side.
+/*
+ * SurfTcl_InitJsStringObj will return a newly created Tcl_Obj to which JS can write a string directly,
+ * or NULL, indicating that there's not enough memory to store a string of the named length.
+ * The JS side must, after receiving this memory, fill it with a string. See SurfTcl_GetStringRep.
+ * If NULL is returned, no freeing is necessary, but the JS side must handle this error appropriately.
+ *
+ * This Tcl_Obj is expected to be passed as an argument to a later C function call.
+ * This Tcl_Obj must be later freed with SurfTcl_FreeJsStringObj.
+ *
+ * DEFER(better types) Making this a Tcl_ObjType, "SurfTcl_JsStringObjType," might be a good idea.
+ */
+Tcl_Obj *
+SurfTcl_InitJsStringObj(int length)
+{
+    Tcl_Obj *obj = Tcl_NewStringObj("", 0);
+    int err = Tcl_AttemptSetObjLength(obj, length);
+    if (err != 1) {
+        Tcl_DecrRefCount(obj);
+        return NULL;
+    }
+
+    Tcl_IncrRefCount(obj);
+    return obj;
+}
+
+/*
+ * SurfTcl_GetJsStringObjRep returns the string representation field of a Tcl_Obj, which JS may write to directly.
+ *
+ * __This should only ever be used on strings that were created using SurfTcl_InitStringObj,__
+ * __and only ever once, before the JsStringObj is ever used.__
+ */
+char *
+SurfTcl_GetJsStringObjRep(Tcl_Obj* obj)
+{
+    return Tcl_GetString(obj);
+}
+
+/*
+ * SurfTcl_ReleaseJsStringObj decrements a JsStringObj's refcount.
+ * It __must__ be called once JS strings are no longer being used by the JS side,
+ * even if it results in ownership being transferred to the Tcl side.
+ * 
+ * That is to say, code that creates JsStringObjs __must__ be wrapped in `try/finally`,
+ * with one `SurfTcl_ReleaseJsStringObj` for each `SurfTcl_InitJsStringObj`.
+ */
+void
+SurfTcl_ReleaseJsStringObj(Tcl_Obj* obj)
+{
+    if (obj == NULL) return;
+    Tcl_DecrRefCount(obj);
+}
+
+// TODO there's ONE MORE THING this needs to work, and it's a way to handle NUL bytes.
+// Tcl's internal string representation is *ALMOST* UTF-8, except for NULs,
+// which need to be represented with a surrogate pair.
+// I haven't figured out if that goes here (see JsCallCmd2???)
+// or on the JS side.
+
+// ---
+// TODO(dther) I'm trying to remove the functions below for the sake of the registry living on the JS side.
+// The thing is, to do that, I need to be able to pass strings between Tcl and JS freely.
+// And to do *that,* I need to... Do the whole thing above, where I'm making Tcl_Objs ALL THE TIME.
 int
 SurfTcl_RegisterJsFn(const char *name, int fnIdx)
 {
@@ -129,6 +203,92 @@ surftcl_JsCallCmd(ClientData clientData, Tcl_Interp *interp,
 
     if (surftclJsResultValue != NULL) {
         Tcl_SetObjResult(interp, surftclJsResultValue);
+    } else {
+        Tcl_ResetResult(interp);
+    }
+    if (rc != TCL_OK && surftclJsResultErrorCode != NULL) {
+        Tcl_SetObjErrorCode(interp, surftclJsResultErrorCode);
+    }
+    return rc;
+}
+
+static int
+surftcl_JsCallCmd2(ClientData clientData, Tcl_Interp *interp,
+          int objc, Tcl_Obj *const objv[])
+{
+    // TODO(dther) alternative implementation: we let the JS side store the function registry.
+    if (objc < 2) {
+        Tcl_WrongNumArgs(interp, 1, objv, "name ?arg ...?");
+        return TCL_ERROR;
+    }
+
+	/* we use this to convert Tcl's internal encoding into UTF8 */
+	Tcl_Encoding utf8Enc = Tcl_GetEncoding(interp, "utf8");
+	// TODO(dther) the above should go in SurfTcl_Init, really
+	Tcl_DString ds;
+
+    int argc = objc - 2;
+    const char **argv = NULL;
+    if (argc > 0) {
+        argv = (const char **) Tcl_Alloc(argc * sizeof(char *));
+        for (int i = 0; i < argc; i++) {
+			// WE NEED TO ALLOCATE ONE FOR EVERY ARG??!?!?!?!?!?!?
+			// FIXME(dther) okay: how the HELL do I do this?????
+			/*
+			Tcl_DStringInit(&ds);
+            argv[i] = Tcl_UtfToExternalDString(utf8Enc, Tcl_GetString(objv[i + 2]),
+			  Tcl_GetCharLength(objv[i + 2]), &ds);
+			Tcl_DStringFree(&ds);
+			*/
+            argv[i] = Tcl_GetString(objv[i + 2]);
+        }
+    }
+
+    char *name = Tcl_UtfToExternalDString(utf8Enc,
+	  Tcl_GetString(objv[1]), Tcl_GetCharLength(objv[1]), &ds);
+    char *result = NULL;
+	int resultLen = 0;
+    Tcl_Obj *error = NULL;
+    int rc = EM_ASM_INT({
+        // TODO(dther) thrown errors at this level should be a TclPanic
+        const name = Module.UTF8ToString($0);
+        const argc = $1;
+        const argvPtr = $2;
+        const resultPtr = $3;
+		const resultLen = $4
+        const errorPtr = $5;
+
+        let args = new Array(argc);
+        for (var i = 0; i < argc; i++) {
+            args[i] = Module.UTF8ToString(Module.getValue(argvPtr + i * 4, 'i32'));
+        }
+
+        // TODO(dther) _call probably could be unpacked here
+        let result = Module.SurfTcl.BridgedJSFunction.get(name)._call(Module.SurfTcl, ...args);
+        if (result.value.length != 0) {
+            // JLSKJFLKJ you need to MALLOC FROM INSIDE JS because it's a WHOLE THING.
+            const len = lengthBytesUTF8(result.value);
+            const buf = _malloc(len+1);
+            stringToUTF8(s, buf, len+1);
+            // okay, NOW, the buffer gets handed off to resultPtr...
+            HEAPU32[resultPtr >>> 2] = buf;
+            HEAPU32[resultLenPtr >>> 2] = len;
+        }
+
+		// FIXME(dther) do all that for error stuff, too
+        return result.code
+    }, name, argc, argv, &result, &resultLen, &error);
+	Tcl_DStringFree(&ds);
+
+    if (argv != NULL) Tcl_Free((void *) argv);
+
+    if (result != NULL) {
+        // convert it to Tcl's internal representation...
+		Tcl_DStringInit(&ds);
+		Tcl_ExternalToUtfDString(utf8Enc, result, resultLen, &ds);
+		Tcl_SetObjResult(interp, Tcl_DStringToObj(&ds));
+		free(result);
+		Tcl_DStringFree(&ds);
     } else {
         Tcl_ResetResult(interp);
     }
@@ -225,17 +385,78 @@ SurfTcl_Init(Tcl_Interp *interp)
 int
 SurfTcl_Eval(Tcl_Interp *interp, const char *script)
 {
-    /*
-     * TCL_EVAL_GLOBAL: a JS-initiated evaluation is a fresh top-level call
-     * from outside, so it runs at global scope. Normally the current frame
-     * already *is* global when JS calls in; it matters across a yield,
-     * where the current frame is the parked evaluation's — without this, a
-     * re-entrant SurfTcl_Eval during a yield would inherit that proc's locals.
-     */
-    return Tcl_EvalEx(interp, script, -1, TCL_EVAL_GLOBAL);
+    return Tcl_EvalEx(interp, script, -1, 0);
 }
 
+/*
+ * SurfTcl_EvalObjEx parses and executes a single Tcl_Obj of any length as a Tcl script.
+ * This is intended to replace SurfTcl_Eval, which pushes a string onto the stack.
+ * Emscripten truncates this silently, making it impossible to load a big string.
+ *
+ * TODO(dther) untested
+ */
+int
+SurfTcl_EvalObj(Tcl_Interp *interp, Tcl_Obj *script)
+{
+    return Tcl_EvalObjEx(interp, script, 0);
+}
 
+/*
+ * SurfTcl_EvalObjv executes one or more Tcl_Objs as a single fully parsed command.
+ * It exists so that we don't need to push strings onto the stack,
+ * which Emscripten truncates silently.
+ *
+ * TODO(dther) untested
+ */
+int
+SurfTcl_EvalObjv(Tcl_Interp *interp, Tcl_Size objc, Tcl_Obj **objv)
+{
+    return Tcl_EvalObjv(interp, objc, objv, 0);
+}
+
+/*
+ * SurfTcl_GetReturnOptions is how the JS side acquires error information,
+ * together with SurfTcl_GetErrorInfo and SurfTcl_GetErrorCode.
+ * SurfTcl_GetReturnOptions must correspond with a SurfTcl_ReleaseReturnOptions.
+ */
+Tcl_Obj *
+SurfTcl_GetReturnOptions(Tcl_Interp *interp, int rc)
+{
+    return Tcl_GetReturnOptions(interp, rc);
+}
+
+const char *
+SurfTcl_GetErrorInfo(Tcl_Obj *opts)
+{
+    Tcl_Obj *key = Tcl_NewStringObj("-errorinfo", -1);
+    Tcl_Obj *trace;
+    Tcl_IncrRefCount(key);
+    Tcl_DictObjGet(NULL, opts, key, &trace);
+    Tcl_DecrRefCount(key);
+    return Tcl_GetString(trace);
+}
+
+const char *
+SurfTcl_GetErrorCode(Tcl_Obj *opts)
+{
+    Tcl_Obj *key = Tcl_NewStringObj("-errorcode", -1);
+    Tcl_Obj *code;
+    Tcl_IncrRefCount(key);
+    Tcl_DictObjGet(NULL, opts, key, &code);
+    Tcl_DecrRefCount(key);
+    return Tcl_GetString(code);
+}
+
+void
+SurfTcl_ReleaseReturnOptions(Tcl_Obj *opts)
+{
+    Tcl_DecrRefCount(opts);
+}
+
+/*
+ * SurfTcl_GetStringResult is used internally when returning a Tcl result
+ * as a JS String.
+ */
 const char *
 SurfTcl_GetStringResult(Tcl_Interp *interp)
 {

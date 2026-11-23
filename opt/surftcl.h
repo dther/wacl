@@ -25,6 +25,14 @@ void SurfTcl_SetJsResultString(const char *s);
 void SurfTcl_AppendJsErrorCodeElement(const char *s);
 void SurfTcl_Panic(const char *msg);
 
+// TODO(dther) rename these to "BridgeChan"s. The idea being,
+// "Bridge" conveys it's owned by SurfTcl and shared across both JS and Tcl,
+// "Chan" conveys it's the Tcl C API's concept of a channel.
+//
+// The JS side calls these BridgeChannels and the Tcl side can continue
+// calling these `surftcl::chan`s, and now we have precise names for the
+// three programming interfaces to a singular shared communication point.
+
 /*
  * The surftcl channel (opt/surftclChan.c): a C channel type whose JS side
  * is Runtime.chan in the bootstrap. SurfTcl_ChanInit registers the Tcl

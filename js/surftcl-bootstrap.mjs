@@ -1,6 +1,6 @@
 // SurfTcl module entry point
-// Performs the necessary setup for the SurfTcl Runtime,
-// exporting the "Runtime" object by default, which contains
+// Performs the necessary runtime initialization for SurfTcl,
+// exporting the "SurfTcl" object by default, which contains
 // SurfTcl's public JS API.
 
 import createSurfTcl from "./surftcl.mjs"
@@ -12,12 +12,12 @@ import createSurfTcl from "./surftcl.mjs"
 //   https://emscripten.org/docs/api_reference/module.html
 export const Module = {
   noInitialRun: false,
-  noExitRuntime: true,
+  noExitSurfTcl: true,
 };
 
-// Runtime contains all of our runtime-accessible parameters and functions.
+// SurfTcl contains all of our runtime-accessible parameters and functions.
 // this gets populated with functions by Module['postRun'].
-export let Runtime = null;
+export let SurfTcl = null;
 
 export class TclException extends Error {
   // TclException: All interpreter thrown exceptions are this class.
@@ -42,7 +42,7 @@ export class TclException extends Error {
 export class TclPanic extends Error {
   /* A Tcl_Panic surfacing in JS. The C panic proc (SurfTclPanicProc in
    * opt/surftclAppInit.c) formats the message, reports it through
-   * Runtime.onError, then constructs and throws one of these via
+   * SurfTcl.onError, then constructs and throws one of these via
    * Module.TclPanic — the throw unwinds straight through the wasm frames,
    * so the interpreter's C stack is abandoned mid-flight. A TclPanic is
    * therefore unrecoverable: catch it to report, not to resume. Reloading
@@ -71,14 +71,14 @@ Module.TclPanic = TclPanic;
 // surftcl channel as stdin before anything acquires fd 0 (see
 // SurfTcl_InstallStdChannel in opt/surftclChan.c), which is what makes
 // `chan eof stdin` honest and `chan event readable stdin` real.
-// Runtime.stdin is that channel's attach surface — write(text)/close().
+// SurfTcl.stdin is that channel's attach surface — write(text)/close().
 // stdout/stderr stay on Emscripten devices below: write-only streams
 // don't suffer the device layer's EOF/EAGAIN conflation.
 
 const Decoder = new TextDecoder();
 const Encoder = new TextEncoder();
 
-// I/O sinks. Page can override through `Runtime.stdin = (text) => {...}`.
+// I/O sinks. Page can override through `SurfTcl.stdin = (text) => {...}`.
 // Output is delivered to FS.init per byte (or null for flush). We
 // accumulate per stream until a newline or flush, then hand a decoded
 // string to the sink.
@@ -151,6 +151,8 @@ Module['preRun'] = function () {
 // TODO(dther) change this to "class BridgedJsFunction",
 //  the class of all JS functions the Tcl side has named,
 //  has a name for, with the registry stored and accessed using static methods.
+// TODO(dther) ... And for that matter, perhaps it's a bad idea to have the Tcl side hold onto the
+//  registry, right? It means juggling memory for a construct that's dependent on resources only the JS side can manage.
 export const JsFunctionRegistry = {
   /* SurfTcl.JsFunctionRegistry manages the capability to execute JS from within
    * the Tcl interpreter.
@@ -189,26 +191,6 @@ export const JsFunctionRegistry = {
   // DEFER(interpreter semantics) In keeping with Tcl's philosophy of "interpreters share nothing by default,"
   // the JS function registry should be per-interpreter, right? I think so, at least.
 
-  // DEFER(pledge) A wrapper around bootstrap-then-seal that makes a lot of sense is "pledging."
-  // Once JS has granted eval, `surftcl::pledge` could be passed a list of capabilities as arguments,
-  // like so: `surftcl::pledge dom json chan etc`
-  // This command automatically sources the correct versions for these SurfTcl packages,
-  // then seals itself by calling `RevokeEvalPermanently()`.
-  // Pledging with no arguments simply calls `RevokeEvalPermanently()`.
-  //
-  // This mechanism is cribbed entirely from OpenBSD, where "pledge" is a declaration
-  // of all syscalls the program will ever use. Attempting to expand later results in termination.
-  // In our case, non-pledged packages simply become inaccessible.
-  //
-  // `surftcl::pledge eval` should raise an error, directing to the documentation explaining
-  // that eval access must be granted from the JS side, and pledging to use maximum permissions
-  // is equivalent to not pledging at all.
-  //
-  // NOTE(dther) 2026-10-14 Giving the pledge system thought, I don't think it's worth it.
-  // .mjs files are *fine,* and if you control the host (the expected case for almost every SurfTcl application ever),
-  // you presumably control the local file tree, and know where the .mjs files are.
-  // Eval bootstrapping is more trouble than it's worth because of the namespacing weirdness it can create.
-
   _functions: new Map(),
 
   register(name, fn) {
@@ -222,13 +204,13 @@ export const JsFunctionRegistry = {
 
     let fnPtr = Module.addFunction((argc, argvPtr) => this.call(fn, argc, argvPtr), 'iii');
     this._functions.set(name, fnPtr);
-    Runtime._registerJsFn(name, fnPtr);
+    SurfTcl._registerJsFn(name, fnPtr);
   },
 
   revoke(name) {
     // Revokes a function. Returns 1 if the function was on our side of the registry,
     // 0 otherwise. It's a number because the WASM side calls this function, too.
-    Runtime._revokeJsFn(name);
+    SurfTcl._revokeJsFn(name);
     if (this._functions.get(name) !== undefined) {
       Module.removeFunction(this._functions.get(name));
       this._functions.delete(name);
@@ -288,10 +270,13 @@ export const JsFunctionRegistry = {
       });
     }
 
-    Runtime._setJsResult(ret.value);
+    // FIXME(dther) gghghHGHGHGHGHG EMSCRIPTEN DOESN'T ACTUALLY LET YOU PASS STRINGS. Strings that cause a stack overflow are silently truncated.
+    //   It's quite reasonable someone will pass, say, a big ol' fancy HTML document that's 65K large to Tcl, and guess what? SILENT FAILURE.
+    //   i need to malloc a buffer to load UTF8 strings into somewhere...
+    SurfTcl._setJsResult(ret.value);
     if (ret.options.errorCode) {
       for (let i = 0; i < ret.options.errorCode.length; i++) {
-        Runtime._appendJsErrorCode(ret.options.errorCode[i]);
+        SurfTcl._appendJsErrorCode(ret.options.errorCode[i]);
       }
     }
 
@@ -299,11 +284,151 @@ export const JsFunctionRegistry = {
     // See Tcl_AddErrorInfo.
     return ret.code;
   },
+}
 
+export class BridgedJSFunction {
+  /* a BridgedJSFunction is a JS function that can be called from Tcl code directly through
+   * `surftcl::js::call <handle> ...`.
+   * Handles must be a universally unique and human-readable string for each BridgedJSFunction,
+   * so it is *recommended* that they should be named using reverse domain name.
+   * UUIDs would also work, provided they're synchronised with the Tcl-side initialisation.
+   *
+   * The function provided __must__ be of the signature `fn(interp, ...)`,
+   * where `interp` will be a SurfTcl.Interp object that can be used to access the SurfTcl runtime.
+   * See the call() method for details.
+   */
+  // TODO(dther) write docs about this.
+  interps = [];
+  handle;
+  fn;
+  length;
+  maxLength = Infinity;
+
+  constructor(handle, fn, options = {}) {
+    if (typeof handle !== 'string' || BridgedJSFunction.get(handle))
+        throw new TypeError('SurfTcl.BridgedJSFunction: handle must be a universally unique human readable string.\
+HINT: use something like, "com.your-domain-name.surftcl.your-function-name"');
+    if (typeof fn !== 'function')
+        throw new TypeError('SurfTcl.BridgedJSFunction: fn must be a JS function');
+
+    // FIXME(dther) the below requires pulling in JSPI to work, which is a major feature
+    if (fn.then === 'function')
+        throw new TypeError("SurfTcl.BridgedJSFunction: can't bridge async functions");
+
+    this.handle = handle;
+    this.fn = fn;
+    this.interps = options.interps ?? [ SurfTcl ];
+
+    this.length = options.length ?? fn.length;
+    this.maxLength = options.maxLength ?? Infinity;
+
+    BridgedJSFunction.register(this.handle, this);
+  };
+
+  _call(surftcl, ...args) {
+    /* WARNING: __You probably don't want to call this directly.__ */
+    //let surftcl = Interp.get(surftcl); // TODO(dther) for when multiple SurfTcl.Interps are supported
+    //let surftcl = SurfTcl;
+    if (!this.surftcls.includes(surftcl))
+      return TclResult.error("SurfTcl.BridgedJSFunction: no such function ${this.handle}");
+    if (args.length < this.length || args.length > this.maxLength)
+      return TclResult.error("SurfTcl.BridgedJSFunction: wrong # args");
+    // FIXME(dther) It has been too long since I messed with this code, I am definitely doing this wrong.
+
+    // TODO(dther) See the code from JsFunctionRegistry- we want to *catch* thrown TclResults, and return them as TclResults.
+    return fn(surftcl, ...args);
+  }
+
+  /* Registry of all bridged functions */
+  _functions = new Map();
+  static get(handle) { return this._functions.get(handle) };
+  static set(handle, entry) { return this._functions.set(handle, entry) };
+  static register(entry) { return this._functions.set(entry.handle, entry) };
+
+  static __call(caller, handle, argc, argv) {
+    /* WARNING: __Do not call this from JS.__ This is for Wasm use only. */
+
+    // FIXME(dther) wouldn't this make more sense to define in the C side?
+    // Like, not as a callable thing, even. As JS that's executed as EM_JS.
+    // EM_JS("SurfTclCallBridgedJSFunction", ...); or something like that
+    // Acquire BridgedJSFunction via `let func = Module.SurfTcl.BridgedJSFunction.get(handle)`.
+    // And the caller via `let interp = Module.SurfTcl.Interp.get(interpPtr)`.
+    // ... Then, `func.call(interp, ...args)`, assembling args over there.
+    let func = this.get(handle);
+    if (!func || !(func.interps.includes(Interp.get(caller))))
+      return TclResult.error('SurfTcl.BridgedJSFunction: no such function "${handle}"');
+    return func._call(argc, argv);
+  };
+};
+
+class JsStringTclObj {
+  /*
+   * JsStringTclObj is an opaque datatype that represents an arbitrary length immutable string.
+   * It shouldn't be used externally.
+   */
+  ptr;
+  length;
+
+  constructor (str) {
+    this.length = JsStringTclObj.tclUtfLength(str);
+    this.ptr = SurfTcl._initJsStringObj(this.length);
+    if (this.ptr == 0) throw new Error(`SurfTcl.JsStringTclObj: Not enough memory to pass a string of length ${this.length}.`);
+
+    const heap = Module.HEAPU8;
+    let rep = SurfTcl._getJsStringObjRep(this.ptr);
+    if (str.includes('\0')) {
+      // TODO(dther) this code path is untested
+      let off = rep;
+      str.split('\0').forEach((part, i) => {
+        if (i) { heap[off++] = 0xC0; heap[off++] = 0x80; }
+        off += Encoder.encodeInto(part, heap.subarray(off, rep + this.length)).written;
+      });
+    } else {
+      Encoder.encodeInto(str, heap.subarray(rep, rep + this.length));
+    }
+    heap.set('\0', rep + this.length); // null terminator is necessary
+  };
+
+  _dump() {
+    // debug command for dumping the contents to console
+    let rep = SurfTcl._getJsStringObjRep(this.ptr);
+    return Module.HEAPU8.slice(rep, rep+this.length);
+  };
+
+  _print() {
+    // debug command for checking if a string got over to the Tcl side correctly.
+    // TODO this doesn't properly decode NULs, but that's fine for now.
+    console.log(Decoder.decode(this._dump()))
+  }
+
+  release() {
+    SurfTcl._releaseJsStringObj(this.ptr);
+    // This object is now invalid.
+    this.ptr = null;
+    this.length = -1;
+  };
+
+  static tclUtfLength(s) {
+    // Tcl UTF8 replaces NULs with the bytes C0 80.
+    let n = 0;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      if (c === 0)         n += 2;               // Tcl's C0 80
+      else if (c < 0x80)   n += 1;
+      else if (c < 0x800)  n += 2;
+      else if (c >= 0xD800 && c <= 0xDBFF && i + 1 < s.length) {
+        const d = s.charCodeAt(i + 1);
+        if (d >= 0xDC00 && d <= 0xDFFF) { n += 4; i++; }  // surrogate pair
+        else n += 3;                                       // lone high → U+FFFD
+      }
+      else n += 3;          // rest of BMP, or lone low surrogate → U+FFFD
+    }
+    return n;
+  };
 }
 
 // The JS side of the surftcl channel (C core in opt/surftclChan.c),
-// exposed as Runtime.chan. Tcl opens channels (`surftcl::chan open NAME`);
+// exposed as SurfTcl.chan. Tcl opens channels (`surftcl::chan open NAME`);
 // the page attaches by name to exchange bytes with them. A channel is
 // inert until attached: Tcl-side writes are dropped, and the input queue
 // only ever holds what the page chose to write — which is why, unlike the
@@ -324,7 +449,7 @@ const SurfTclChanRegistry = {
     if (typeof name !== 'string') throw new TypeError('attach: name must be a string');
     const attached = this._handles.get(name);
     if (attached) return attached.surface;
-    if (!Runtime._chanExists(name)) throw new Error('no such channel: ' + name);
+    if (!SurfTcl._chanExists(name)) throw new Error('no such channel: ' + name);
 
     const entry = { onData: null, dead: false, surface: null };
     entry.surface = {
@@ -339,7 +464,7 @@ const SurfTclChanRegistry = {
         }
         const ptr = Module._malloc(bytes.length || 1);
         Module.HEAPU8.set(bytes, ptr);
-        const rc = Runtime._chanWrite(name, ptr, bytes.length);
+        const rc = SurfTcl._chanWrite(name, ptr, bytes.length);
         Module._free(ptr);
         if (rc < 0) throw new Error('channel closed: ' + name);
         return rc;
@@ -347,7 +472,7 @@ const SurfTclChanRegistry = {
 
       close() {
         if (entry.dead) throw new Error('channel closed: ' + name);
-        Runtime._chanCloseFromJs(name);
+        SurfTcl._chanCloseFromJs(name);
       },
     };
     this._handles.set(name, entry);
@@ -355,7 +480,7 @@ const SurfTclChanRegistry = {
   },
 
   names() {
-    const joined = Runtime._chanNames();
+    const joined = SurfTcl._chanNames();
     return joined === '' ? [] : joined.split(' ');
   },
 
@@ -367,7 +492,7 @@ const SurfTclChanRegistry = {
     if (!entry || !entry.onData) return;
     const bytes = Module.HEAPU8.slice(ptr, ptr + len);
     try { entry.onData(bytes); }
-    catch (e) { Runtime.onError('chan ' + name, e); }
+    catch (e) { SurfTcl.onError('chan ' + name, e); }
   },
 
   _closed(name) {
@@ -449,43 +574,22 @@ export class TclResult {
 
 // JSON PARSING ------
 //
-// Tcl-accessible JSON parsing, because why *wouldn't* you want JSON?
-// it comes free with your web browser.
-// rl_json is the interface I'm copying. No notes.
-
-// TODO (dther) possible reason: maybe you're running Tcl in a vacuum and don't expect to ever pass data.
-// I don't know if this is worth splitting into a separate module yet.
+// Tcl-accessible JSON parsing. This is the primary expected way to hand off data.
+// rl_json is the interface I'm copying. No notes. Future versions will be more like it.
 
 // TODO(dther) json really shouldn't re-parse on every call.
-//   Some kind of table of every JSON blob would work,
+//   Some kind of JS-side table of every JSON blob would work,
 //   but then I'd need to write a garbage collector.
 //   A custom Tcl_ObjType would handle caches properly for free and it's what rl_json does.
-
-// TODO(dther) this is a tiny subset of rl_json rn
-const JSONParser = {
+const InterpJSONParser = {
   grant() {
     // TODO(dther) This is __really__ clunky. I should write a better interface for this.
     JsFunctionRegistry.register("surftcl_json_get", this.get);
     JsFunctionRegistry.register("surftcl_json_extract", this.extract);
     JsFunctionRegistry.register("surftcl_json_exists", this.exists);
 
-/*
-    // JS doesn't like curly braces
-    Runtime.Eval("namespace eval ::surftcl::json \{
-      proc get {blob args} \{
-        ::surftcl::js::call __surftcl_json_get $blob {*}$args
-      }
-
-      proc extract {blob args} \{
-        ::surftcl::js::call __surftcl_json_extract $blob {*}$args
-      }
-
-      proc exists {blob args} \{
-        ::surftcl::js::call __surftcl_json_exists $blob {*}$args
-      }
-    }");
-*/
-
+    // FIXME(dther) the rest of the initialisation has to be on the Tcl side.
+    // Currently, this is by a package, but I want it to be by an init file.
   },
 
   get(args) {
@@ -547,33 +651,55 @@ const JSONParser = {
 // -------------------------------------------------------------------------
 
 Module['postRun'] = () => {
-  Runtime = {
+  SurfTcl = {
     Module: Module,
+    BridgedJSFunction: BridgedJSFunction,
     _getStringResult: Module.cwrap('SurfTcl_GetStringResult', 'string', ['number']),
     _getInterp:       Module.cwrap('SurfTcl_GetInterp',       'number', []),
     _eval:            Module.cwrap('SurfTcl_Eval',            'number', ['number', 'string']),
+    _evalObj:         Module.cwrap('SurfTcl_EvalObj',         'number', ['number', 'number']),
 
     stdout: stdout,
     stderr: stderr,
 
-    // The thinnest sensible wrapper around Tcl_EvalEx: pass the script,
-    // get rc + result. On error, fetch ::errorInfo for the trace before
-    // throwing, since asking for it later would mean re-running Tcl when
-    // the page just wants to print what went wrong.
     Eval: (script) => {
-      let interp = Runtime._getInterp();
-      let rc = Runtime._eval(interp, script);
-      if (rc !== 0) {
-        let msg = Runtime._getStringResult(interp);
-        Runtime._eval(interp, 'set ::errorInfo');
-        let trace = Runtime._getStringResult(interp);
-        Runtime._eval(interp, 'set ::errorCode');
-        let code = Runtime._getStringResult(interp);
-        throw new TclException(code, msg, trace, { cause: script });
+      // TODO(dther) write a test harness for very long args.
+      //     right now I'm just typing really long commands in the pseudoterminal.
+      // eval by making Tcl_Objs first, allowing for an arbitrarily large script.
+      let interp = SurfTcl._getInterp();
+      console.log(script);
+
+      let objs = [];
+      let retopts = null;
+      try {
+        let scriptObj = new JsStringTclObj(script);
+        objs.push(scriptObj);
+        let rc = SurfTcl._evalObj(interp, scriptObj.ptr);
+        let result = SurfTcl._getStringResult(interp);
+        if (rc !== 0) {
+          retopts = SurfTcl._getReturnOptions(interp, rc);
+          let code = SurfTcl._getErrorCode(retopts);
+          let info = SurfTcl._getErrorInfo(retopts);
+          throw new TclException(code, result, info, { cause: script });
+        }
+        return result;
+      } finally {
+        objs.forEach((obj) => { obj.release() });
+        if (retopts) SurfTcl._releaseReturnOptions(retopts);
       }
-      return Runtime._getStringResult(interp);
     },
 
+    // FIXME FIXME FIXME(dther) ['string'] IS A LIE. The string is passed onto the stack, which *WILL* silently truncate on a stack overflow.
+    // My current solution to this is to let JS create new Tcl_Objs, which must then be passed as pointers.
+    _initJsStringObj:    Module.cwrap('SurfTcl_InitJsStringObj',     'number', ['number']),
+    _getJsStringObjRep:  Module.cwrap('SurfTcl_GetJsStringObjRep',   'number', ['number']),
+    _releaseJsStringObj: Module.cwrap('SurfTcl_ReleaseJsStringObj',     null,  ['number']),
+
+    _getReturnOptions: Module.cwrap('SurfTcl_GetReturnOptions', 'number', ['number', 'number']),
+    _getErrorCode: Module.cwrap('SurfTcl_GetErrorCode', 'string', ['number']),
+    _getErrorInfo: Module.cwrap('SurfTcl_GetErrorInfo', 'string', ['number']),
+    _releaseReturnOptions: Module.cwrap('SurfTcl_ReleaseReturnOptions', null, ['number']),
+    
     js: JsFunctionRegistry,
     _appendJsErrorCode: Module.cwrap('SurfTcl_AppendJsErrorCodeElement',   null,   ['string']),
     _setJsResult:       Module.cwrap('SurfTcl_SetJsResultString',          null,   ['string']),
@@ -637,8 +763,9 @@ Module['postRun'] = () => {
     // that the host populates with information the application is allowed to know about.
     // The manifest lists names of SurfTcl-compatible modules, and if they're there, they're automatically loaded in. If they're not,
     // then an error is emitted that can be caught and handled by the executed manifest.
+    // This hands more power to JS, but my justification for this is that JS code should generally belong to JS.
 
-    // TODO(dther) move RevokeEval to its own .mjs, alongside GrantEval, and make it per-interp, for that matter
+    // TODO(dther) move RevokeEval to its own .mjs, alongside GrantEval, and make it per SurfTcl Interp, for that matter
     RevokeEval() { this.js.revoke("eval") },
     RevokeEvalPermanently() {
       this.GrantEval = () => {
@@ -687,19 +814,24 @@ Module['postRun'] = () => {
   };
 
   // Finally, so that we can access this runtime from the WASM side...
-  Module['SurfTcl'] = Runtime;
+  Module['SurfTcl'] = SurfTcl;
 
   // Tcl's stdin is the "stdin" surftcl channel (installed C-side before
   // anything could acquire the fd-0 device); the facade keeps the
   // historical page-facing shape, write(text) and close().
-  Runtime.stdin = Runtime.chan.attach("stdin");
+  SurfTcl.stdin = SurfTcl.chan.attach("stdin");
 
-  // TODO(dther) this probably isn't the right place to instantiate JSON support
-  JSONParser.grant();
+  // TODO(dther) this probably isn't the right place to add JSON support.
+  // This only adds stuff to the JS function registry. User friendly commands
+  // are added later on. I'd prefer this to be unified somehow.
+  InterpJSONParser.grant();
+
+  // this is only for testing
+  SurfTcl.__JsStringTclObj = JsStringTclObj;
 }
 
 await createSurfTcl(Module);
 
 // See SURFTCL_VERSION in `opt/surftcl.h`. Single source of truth.
-export const VERSION = Runtime.Eval("package provide surftcl");
-export default Runtime;
+export const VERSION = SurfTcl.Eval("package provide surftcl");
+export default SurfTcl;
