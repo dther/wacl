@@ -21,7 +21,7 @@ TCLVERSION ?= 9.0.3
 TCLSRC      = tcl$(TCLVERSION)-src.tar.gz
 TCLURL      = https://prdownloads.sourceforge.net/tcl/$(TCLSRC)
 
-BCFLAGS ?= -Oz -s WASM=1
+BCFLAGS ?= -Oz -g2 -s WASM=1
 #BCFLAGS ?= -O0 -g4 -s WASM=1
 
 # The generated GitHub Pages site lives in its own repo (dther/surftcl-demo),
@@ -36,7 +36,9 @@ WASMFLAGS_MINIMAL = \
     -s FORCE_FILESYSTEM=1 \
     -s ALLOW_TABLE_GROWTH=1 \
     -s EXPORTED_RUNTIME_METHODS=cwrap,ccall,FS,addFunction,removeFunction,getValue,UTF8ToString,HEAPU8 \
-    --embed-file tcl/unix/libtcl9.0.3.zip@/lib/tcl.zip
+    --embed-file vendor/tcl/unix/libtcl9.0.3.zip@/lib/tcl.zip
+# FIXME(dther) we should embed a second file here, `/lib/surftcl.zip`, that holds our initialisation tcl
+#   --embed-file surftcl.zip@/lib/surftcl.zip
 
 SURFTCLEXPORTS = \
     -s EXPORTED_FUNCTIONS="\
@@ -66,7 +68,7 @@ SURFTCLEXPORTS = \
     "
 
 SURFTCLCC = \
-    -I tcl/unix -I tcl/generic -I tcl/libtommath -I opt $(BCFLAGS) \
+    -I vendor/tcl/unix -I vendor/tcl/generic -I vendor/tcl/libtommath -I opt $(BCFLAGS) \
     -DSTATIC_BUILD=1 -DBUILD_tcl -DTCL_THREADS=0
 
 .PHONY: minimal surftcl-demo packages test clean distclean fullclean
@@ -86,10 +88,13 @@ packages:
 test: minimal packages
 	env node tests/run-headless.mjs
 	env node tests/panic-smoke.mjs
-tcl:
+
+vendor/tcl:
 	wget -nc $(TCLURL)
-	mkdir -p tcl
-	tar -C tcl --strip-components=1 -xf $(TCLSRC)
+	mkdir -p vendor/tcl
+	tar -C vendor/tcl --strip-components=1 -xf $(TCLSRC)
+
+# FIXME(dther) `vendor/tcl` instead, so that we can use `tcl/` for our own scripts
 
 # Tcl 9's Makefile.in has two issues that we patch in-place after configure:
 #
@@ -102,18 +107,22 @@ tcl:
 #     removed --disable-threads, and TCL_THREADS defaults to 1 in tclInt.h.
 #     Threads pull in pthread_kill, which Emscripten doesn't provide because
 #     wasm/WebWorkers don't have POSIX signals. We force-disable here.
-tcl/unix/Makefile: tcl
-	cd tcl/unix && emconfigure ./configure --disable-load --disable-shared
-	cd tcl/unix && sed -i \
+vendor/tcl/unix/Makefile: vendor/tcl
+	cd vendor/tcl/unix && emconfigure ./configure --disable-load --disable-shared
+	cd vendor/tcl/unix && sed -i \
 	    's|^CC_SWITCHES = $$(STUB_CC_SWITCHES) -DBUILD_tcl|CC_SWITCHES = $$(STUB_CC_SWITCHES) $${ZLIB_INCLUDE} -DTCL_THREADS=0 -DBUILD_tcl|' Makefile
 
-tcl/unix/libtcl9.0.a: tcl/unix/Makefile
-	cd tcl/unix && emmake make libtcl9.0.a
+vendor/tcl/unix/libtcl9.0.a: vendor/tcl/unix/Makefile
+	cd vendor/tcl/unix && emmake make libtcl9.0.a
+
+# FIXME(dther) put all our necessary Tcl init scripts in the directory named `surftcl/...`?
+#surftcl.zip: surftcl/init.tcl
+#	zip... it... up...?
 
 # Order-only: the opt/ compiles include headers from the Tcl source tree,
 # so on a cold build the tree must be unpacked and configured first. Order-
 # only because a re-download/re-configure shouldn't force .o rebuilds.
-surftcl.o surftclAppInit.o surftclNotifier.o surftclChan.o: | tcl/unix/Makefile
+surftcl.o surftclAppInit.o surftclNotifier.o surftclChan.o: | vendor/tcl/unix/Makefile
 
 surftcl.o: opt/surftcl.c
 	emcc $(SURFTCLCC) -c $^ -o $@
@@ -127,7 +136,7 @@ surftclNotifier.o: opt/surftclNotifier.c
 surftclChan.o: opt/surftclChan.c
 	emcc $(SURFTCLCC) -c $^ -o $@
 
-surftcl.mjs: surftcl.o surftclAppInit.o surftclNotifier.o surftclChan.o tcl/unix/libtcl9.0.a
+surftcl.mjs: surftcl.o surftclAppInit.o surftclNotifier.o surftclChan.o vendor/tcl/unix/libtcl9.0.a
 	emcc $(WASMFLAGS_MINIMAL) $(SURFTCLEXPORTS) \
 	    $^ -o $@
 
@@ -169,12 +178,12 @@ clean:
 	rm -f *.o surftcl.mjs surftcl.wasm \
 	    wacl-minimal-demo/surftcl.mjs wacl-minimal-demo/surftcl.wasm \
 	    wacl-minimal-demo/surftcl-bootstrap.mjs
-	if [ -e tcl/unix/Makefile ] ; then cd tcl/unix && make clean ; fi
+	if [ -e vendor/tcl/unix/Makefile ] ; then cd vendor/tcl/unix && make clean ; fi
 
 # We don't ever change the Tcl source tarball directly,
 # so preserve it by default to save bandwidth.
 distclean: clean
-	rm -rf tcl
+	rm -rf vendor/tcl
 
 fullclean: distclean
 	rm -f $(TCLSRC)

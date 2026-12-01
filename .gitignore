@@ -9,5 +9,4 @@ wacl-minimal-demo/surftcl.wasm
 wacl-minimal-demo/surftcl-bootstrap.mjs
 /jsbuild/
 /library/
-/tcl/
-/tcl9-spike/
+/vendor/
