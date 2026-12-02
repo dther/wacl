@@ -364,7 +364,11 @@ HINT: use something like, "com.your-domain-name.surftcl.your-function-name"');
 class JsStringTclObj {
   /*
    * JsStringTclObj is an opaque datatype that represents an arbitrary length immutable string.
-   * It shouldn't be used externally.
+   * Tcl takes ownership of this TclObj, and the JS side is expected to "release" it through
+   * the .release() method once the Tcl side has received it.
+   *
+   * __This invalid as soon as the Tcl interpreter reads from it.__
+   * Do not use this as a persistent view into the WASM heap.
    */
   ptr;
   length;
@@ -665,9 +669,7 @@ Module['postRun'] = () => {
     Eval: (script) => {
       // TODO(dther) write a test harness for very long args.
       //     right now I'm just typing really long commands in the pseudoterminal.
-      // eval by making Tcl_Objs first, allowing for an arbitrarily large script.
       let interp = SurfTcl._getInterp();
-      console.log(script);
 
       let objs = [];
       let retopts = null;
