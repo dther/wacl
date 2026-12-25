@@ -1,5 +1,6 @@
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <tcl.h>
 #include <emscripten.h>
 #include "surftcl.h"
@@ -80,6 +81,21 @@ main(int argc, char** argv)
      */
     SurfTcl_InstallNotifier();
 
+    /*
+     * Tcl's script library is a zip that the build embeds at /lib/tcl.zip.
+     * On a desktop, Tcl finds it appended to the executable; here there is no
+     * executable to append to, so mount it by hand where Tcl would have. This
+     * happens before the first interpreter exists, and is announced through
+     * the environment rather than a variable in one interpreter, so that every
+     * interpreter finds it ([interp create] included) and so does the encoding
+     * subsystem.
+     */
+    setenv("TCL_LIBRARY", "//zipfs:/lib/tcl/tcl_library", 1);
+    Tcl_FindExecutable("surftcl");
+    if (TclZipfs_Mount(NULL, "/lib/tcl.zip", "//zipfs:/lib/tcl", NULL) != TCL_OK) {
+        printf("SurfTcl: failed to mount embedded tcl_library zip\n");
+    }
+
     mainInterp = Tcl_CreateInterp();
 
     /*
@@ -92,24 +108,6 @@ main(int argc, char** argv)
      */
     SurfTcl_InstallStdChannel();
 
-    /*
-     * Tcl 9's standard library lives in a zip file (libtcl9.0.3.zip) which
-     * we --embed-file into the Emscripten virtual FS at /lib/tcl.zip. On a
-     * native build Tcl finds this automatically via TclZipfs_AppHook because
-     * the zip is appended to the executable or shared library; in wasm we
-     * have no executable to append to, so we mount the embedded zip
-     * explicitly into the zipfs volume and point tcl_library at it.
-     *
-     * Mount point //zipfs:/lib/tcl is ZIPFS_ZIP_MOUNT — the canonical
-     * location for a Tcl-library zip. The zip's top-level directory is
-     * "tcl_library/", so init.tcl lives at //zipfs:/lib/tcl/tcl_library/.
-     */
-    if (TclZipfs_Mount(NULL, "/lib/tcl.zip", "//zipfs:/lib/tcl", NULL) != TCL_OK) {
-        printf("SurfTcl: failed to mount embedded tcl_library zip\n");
-    }
-
-    Tcl_SetVar(mainInterp, "tcl_library",
-               "//zipfs:/lib/tcl/tcl_library", TCL_GLOBAL_ONLY);
     if (Tcl_Init(mainInterp) != TCL_OK)
     {
         const char* errInfo = Tcl_GetVar(mainInterp, "::errorInfo", TCL_GLOBAL_ONLY);

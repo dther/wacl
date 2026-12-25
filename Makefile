@@ -17,7 +17,8 @@
 # come back once tdom has been re-patched against Tcl 9 and the
 # extension story has been thought through. See CLAUDE.md.
 
-TCLVERSION ?= 9.0.3
+TCLVERSION ?= 9.1.0
+TCLSERIES   = 9.1
 TCLSRC      = tcl$(TCLVERSION)-src.tar.gz
 TCLURL      = https://prdownloads.sourceforge.net/tcl/$(TCLSRC)
 
@@ -35,8 +36,9 @@ WASMFLAGS_MINIMAL = \
     -s EXPORT_NAME=createSurfTcl \
     -s FORCE_FILESYSTEM=1 \
     -s ALLOW_TABLE_GROWTH=1 \
+    -s ALLOW_MEMORY_GROWTH=1 \
     -s EXPORTED_RUNTIME_METHODS=cwrap,ccall,FS,addFunction,removeFunction,getValue,UTF8ToString,HEAPU8 \
-    --embed-file vendor/tcl/unix/libtcl9.0.3.zip@/lib/tcl.zip
+    --embed-file vendor/tcl/unix/libtcl$(TCLVERSION).zip@/lib/tcl.zip
 # FIXME(dther) we should embed a second file here, `/lib/surftcl.zip`, that holds our initialisation tcl
 #   --embed-file surftcl.zip@/lib/surftcl.zip
 
@@ -69,7 +71,7 @@ SURFTCLEXPORTS = \
 
 SURFTCLCC = \
     -I vendor/tcl/unix -I vendor/tcl/generic -I vendor/tcl/libtommath -I opt $(BCFLAGS) \
-    -DSTATIC_BUILD=1 -DBUILD_tcl -DTCL_THREADS=0
+    -DSTATIC_BUILD=1 -DBUILD_tcl
 
 .PHONY: minimal surftcl-demo packages test clean distclean fullclean
 
@@ -94,26 +96,22 @@ vendor/tcl:
 	mkdir -p vendor/tcl
 	tar -C vendor/tcl --strip-components=1 -xf $(TCLSRC)
 
-# FIXME(dther) `vendor/tcl` instead, so that we can use `tcl/` for our own scripts
-
-# Tcl 9's Makefile.in has two issues that we patch in-place after configure:
+# Tcl builds from an unmodified source tree; configure is told two things it
+# can't work out for itself when cross-compiling:
 #
-#  1. CC_SWITCHES doesn't include ZLIB_INCLUDE. When configure decides to
-#     use bundled compat/zlib (the Emscripten sysroot has no system zlib),
-#     generic .c files that #include "zlib.h" can't find it. Upstream bug,
-#     worth a patch eventually.
-#
-#  2. -DTCL_THREADS=0 isn't reachable from configure flags any more — Tcl 9
-#     removed --disable-threads, and TCL_THREADS defaults to 1 in tclInt.h.
-#     Threads pull in pthread_kill, which Emscripten doesn't provide because
-#     wasm/WebWorkers don't have POSIX signals. We force-disable here.
+#   CFLAGS          Tcl falls back to its bundled zlib, but only adds the
+#                   include path to zlib's own objects, not to tclZlib.c etc.
+#   ac_cv_header_*  Emscripten ships sys/epoll.h without the rest of what the
+#                   epoll notifier needs, so steer Tcl to select(). Neither
+#                   ever runs: opt/ replaces the notifier at boot.
 vendor/tcl/unix/Makefile: vendor/tcl
-	cd vendor/tcl/unix && emconfigure ./configure --disable-load --disable-shared
-	cd vendor/tcl/unix && sed -i \
-	    's|^CC_SWITCHES = $$(STUB_CC_SWITCHES) -DBUILD_tcl|CC_SWITCHES = $$(STUB_CC_SWITCHES) $${ZLIB_INCLUDE} -DTCL_THREADS=0 -DBUILD_tcl|' Makefile
+	cd vendor/tcl/unix && \
+	    ac_cv_header_sys_epoll_h=no \
+	    CFLAGS="-I$(CURDIR)/vendor/tcl/compat/zlib" \
+	    emconfigure ./configure --disable-load --disable-shared
 
-vendor/tcl/unix/libtcl9.0.a: vendor/tcl/unix/Makefile
-	cd vendor/tcl/unix && emmake make libtcl9.0.a
+vendor/tcl/unix/libtcl$(TCLSERIES).a: vendor/tcl/unix/Makefile
+	cd vendor/tcl/unix && emmake $(MAKE) libtcl$(TCLSERIES).a libtcl$(TCLVERSION).zip
 
 # FIXME(dther) put all our necessary Tcl init scripts in the directory named `surftcl/...`?
 #surftcl.zip: surftcl/init.tcl
@@ -136,7 +134,7 @@ surftclNotifier.o: opt/surftclNotifier.c
 surftclChan.o: opt/surftclChan.c
 	emcc $(SURFTCLCC) -c $^ -o $@
 
-surftcl.mjs: surftcl.o surftclAppInit.o surftclNotifier.o surftclChan.o vendor/tcl/unix/libtcl9.0.a
+surftcl.mjs: surftcl.o surftclAppInit.o surftclNotifier.o surftclChan.o vendor/tcl/unix/libtcl$(TCLSERIES).a
 	emcc $(WASMFLAGS_MINIMAL) $(SURFTCLEXPORTS) \
 	    $^ -o $@
 

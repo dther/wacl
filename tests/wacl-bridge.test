@@ -53,3 +53,18 @@ test bridge-error-2.2 {the nested failure's trace survives in errorInfo} -body {
     string match {*inner-boom*} [dict get $opts -errorinfo]
 } -result 1
 
+# ----- the runtime a page boots into -----
+test boot-interp-1.1 {child interpreters find the script library} -body {
+    set kid [interp create]
+    $kid eval {list [expr {6 * 7}] [llength [info commands clock]]}
+} -cleanup {
+    interp delete $kid
+} -result {42 1}
+
+test boot-encoding-1.1 {the encodings in the library zip are reachable} -body {
+    encoding convertfrom shiftjis \x82\xa0
+} -result \u3042
+
+test boot-memory-1.1 {the heap grows past Emscripten's 16MB default} -body {
+    string length [string repeat x 20000000]
+} -result 20000000
