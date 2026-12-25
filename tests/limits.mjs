@@ -134,6 +134,11 @@ function fillsUp(interp, script) {
 }
 
 assert.equal(SurfTcl.memoryLimit, 1.75 * 2 ** 30);
+assert.equal(SurfTcl.memoryWarning, 300 * MB);
+
+const warnings = [];
+console.warn = (message) => warnings.push(message);
+SurfTcl.memoryWarning = Infinity;
 
 const greedy = newInterp(20_000);
 new BridgedJsFunction('elsewhere', () => interp.Eval('expr 1'), { interps: [greedy] });
@@ -177,6 +182,15 @@ assert.equal(greedy.Eval('for {set i 0} {$i < 1000} {incr i} {}; set i'), '1000'
 SurfTcl.memoryLimit = Infinity;
 const size = heap();
 assert.equal(greedy.Eval(`string length [string repeat a ${size}]`), String(size));
+
+// All that went unremarked, as asked. Otherwise, the page is told just once.
+assert.ok(heap() > 300 * MB);
+assert.deepEqual(warnings, []);
+SurfTcl.memoryWarning = 300 * MB;
+greedy.Eval('expr 1');
+greedy.Eval('expr 1');
+assert.equal(warnings.length, 1);
+assert.match(warnings[0], /over 300 MB/);
 
 console.log('limits: ok');
 process.exit(0);

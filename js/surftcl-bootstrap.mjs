@@ -86,6 +86,7 @@ function enterTcl(call, interp = null) {
   finally {
     if (clock.stopped && !fatal) Module._SurfTcl_ResumeStopped();
     clock = outer;
+    if (outer === STOPPED_CLOCK) warnAboutMemory();
     leavingTcl();
     takeTurnWithin(SOON);  // There may be something new to do.
   }
@@ -125,6 +126,17 @@ function outOfTime(ptr) {
   const up = countedTime() - clock.start > limit;
   clock.stopped ||= up;
   return up;
+}
+
+let warned = false;
+
+// The heap never shrinks, so nothing is missed by looking once Tcl has finished.
+function warnAboutMemory() {
+  if (warned || Module.HEAPU8.length <= SurfTcl.memoryWarning) return;
+  warned = true;
+  const mb = Math.round(SurfTcl.memoryWarning / 2 ** 20);
+  console.warn(`SurfTcl: Tcl is using over ${mb} MB of memory. A phone may close this page. `
+    + "(SurfTcl.memoryWarning sets when this appears.)");
 }
 
 // EVENT LOOP -----------------------------------------------------------------
@@ -751,6 +763,12 @@ const SurfTcl = {
   // little use in setting it higher. Phones may offer far less than this, and
   // close the page instead.
   memoryLimit: 1.75 * 2 ** 30,
+
+  // How much memory Tcl may use before the JS console says so, once, in bytes.
+  // iOS is reported to be reliable up to about 300MB. Anybody can read the
+  // console, so whether this belongs there is for the page to decide: raise it if
+  // you know your page needs more, or set it to Infinity to never hear of it.
+  memoryWarning: 300 * 2 ** 20,
 
   loadZip(data, mountPoint) {
     /* Mounts a zip file where every interpreter can read it, and returns the

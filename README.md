@@ -85,6 +85,8 @@ and skips another 6,700; five of the 175 files stop partway. They're listed in
 most, which all the interpreters share, and a phone may offer far less. By [one
 report](https://bugs.webkit.org/show_bug.cgi?id=269777), iOS can only be relied on
 for about 300MB. Past that it may close the page, with no error for Tcl to catch.
+So that's where SurfTcl puts a warning in the JS console. `SurfTcl.memoryWarning`
+moves it, and `Infinity` turns it off.
 
 ## How do I build?
 
