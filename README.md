@@ -69,7 +69,7 @@ Put the four files that `make` leaves in `build/` (`surftcl-bootstrap.mjs`,
 A browser tab can't start processes, listen on a socket, or stop and wait, so
 neither can Tcl: `exec` and `socket -server` fail, and so does a `vwait` for
 something that only the page could supply. Leaving out two exhaustive tables of Unicode
-data, Tcl's own test suite has about 80,000 tests. SurfTcl fails about 240 of them
+data, Tcl's own test suite has about 80,000 tests. SurfTcl fails about 170 of them
 and skips another 6,700; five of the 175 files stop partway. They're listed in
 `tests/upstream/known-failures.txt`.
 

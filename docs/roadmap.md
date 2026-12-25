@@ -10,9 +10,6 @@ versions of most of them are in the history of `CLAUDE.md`.
   itself with a time limit (`Tcl_LimitSetTime`), checked between commands, which
   turns the freeze into an error. It should trip before the browser's own "page
   unresponsive" dialog, at around 10 to 15 seconds. More in `event-loop.md`.
-- **Events on plain files.** The notifier ignores file descriptors, so a
-  `fileevent` on an ordinary file never fires, and `fcopy -command` from one
-  never finishes. On a desktop such a file always counts as ready.
 
 ## Packaging
 

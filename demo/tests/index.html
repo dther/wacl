@@ -160,7 +160,7 @@ function appendLog(text, isStderr) {
 
 // Fetched from the repo's tests/ into the same place in the in-wasm FS.
 const testFiles = ["all.tcl", "bridge.test", "chan.test", "dom.test",
-                   "json.test", "stdio.test"];
+                   "fileevent.test", "json.test", "stdio.test"];
 
 Promise.all([
   import("../../build/surftcl-bootstrap.mjs"),

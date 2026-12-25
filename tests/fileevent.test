@@ -1,0 +1,150 @@
+# fileevent.test — events on things that have a file descriptor.
+#
+# Channels from surftcl::chan queue their own events (see chan.test). These
+# come from the notifier, which has to ask about the descriptor instead.
+#
+# An ordinary file is always ready, in Tcl as in Unix. So every handler here
+# takes itself away again: [update] runs until there is nothing left to do.
+
+package require tcltest
+namespace import ::tcltest::*
+
+set path /tmp/fileevent-test.txt
+
+proc lines {n} {
+    set f [open $::path w]
+    for {set i 1} {$i <= $n} {incr i} { puts $f "line $i" }
+    close $f
+}
+
+proc readLine {f} {
+    if {[gets $f line] >= 0} {
+        lappend ::got $line
+    } else {
+        lappend ::got [expr {[eof $f] ? "eof" : "blocked"}]
+        fileevent $f readable {}
+    }
+}
+
+test fileevent-1.1 {a file is readable until its handler is gone} -setup {
+    lines 3
+    set f [open $path]
+    set got {}
+} -body {
+    fileevent $f readable [list readLine $f]
+    update
+    set got
+} -cleanup {
+    close $f
+} -result {{line 1} {line 2} {line 3} eof}
+
+test fileevent-1.2 {a file is writable} -setup {
+    set f [open $path w]
+    set got 0
+} -body {
+    fileevent $f writable {
+        puts $f "written [incr got]"
+        if {$got == 3} { fileevent $f writable {} }
+    }
+    update
+    close $f
+    set f [open $path]
+    read $f
+} -cleanup {
+    close $f
+} -result "written 1\nwritten 2\nwritten 3\n"
+
+test fileevent-1.3 {both directions on one file} -setup {
+    lines 1
+    set f [open $path r+]
+    set got {}
+} -body {
+    fileevent $f readable { lappend got readable; fileevent $f readable {} }
+    fileevent $f writable { lappend got writable; fileevent $f writable {} }
+    update
+    lsort $got
+} -cleanup {
+    close $f
+} -result {readable writable}
+
+test fileevent-1.4 {a handler may close its own file} -setup {
+    lines 1
+    set f [open $path]
+    set got {}
+} -body {
+    fileevent $f readable { lappend got [gets $f]; close $f }
+    update
+    list $got [catch {eof $f}]
+} -result {{{line 1}} 1}
+
+test fileevent-1.5 {closing a file drops the event it had queued} -setup {
+    lines 1
+    set f [open $path]
+    set g [open $path]
+    set got 0
+} -body {
+    # Both are ready at once, so whichever goes first closes the other in time.
+    foreach {this other} [list $f $g $g $f] {
+        fileevent $this readable "incr got; close $other; fileevent $this readable {}"
+    }
+    update
+    set got
+} -cleanup {
+    catch {close $f}
+    catch {close $g}
+} -result 1
+
+test fileevent-2.1 {vwait can wait for a file} -setup {
+    lines 1
+    set f [open $path]
+    unset -nocomplain got
+} -body {
+    fileevent $f readable { set got [gets $f] }
+    vwait got
+    set got
+} -cleanup {
+    close $f
+} -result {line 1}
+
+test fileevent-2.2 {a wait that ignores files is an error, not an endless loop} -setup {
+    lines 1
+    set f [open $path]
+} -body {
+    fileevent $f readable { error "shouldn't run" }
+    vwait -nofileevents -variable never
+} -cleanup {
+    close $f
+} -returnCodes error -errorCode {TCL EVENT NO_SOURCES} -match glob -result *
+
+test fileevent-2.3 {a file that is always ready doesn't starve a timer} -setup {
+    lines 1
+    set f [open $path]
+    unset -nocomplain got
+} -body {
+    set count 0
+    fileevent $f readable { incr count }
+    after 10 { set got timer }
+    vwait got
+    list $got [expr {$count > 0}]
+} -cleanup {
+    close $f
+} -result {timer 1}
+
+test fileevent-3.1 {fcopy in the background finishes} -setup {
+    set f [open $path w]
+    puts -nonewline $f [string repeat 0123456789 10000]
+    close $f
+    set in [open $path]
+    set out [open $path.copy w]
+    unset -nocomplain got
+} -body {
+    fcopy $in $out -command {set got}
+    vwait got
+    close $in
+    close $out
+    list $got [file size $path.copy]
+} -cleanup {
+    file delete $path.copy
+} -result {100000 100000}
+
+file delete $path

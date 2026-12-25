@@ -18,12 +18,13 @@ Two files:
 
 - **`src/surftclNotifier.c`** — installs, via `Tcl_SetNotifier` at the
   top of `main` (no Tcl-source patch), a notifier that refuses to
-  block. Almost all of it is stubs, deliberately: channel readability
-  lands on Tcl's generic event queue (surftcl channels queue it C-side
-  via `Tcl_QueueEvent`; reflected `chan postevent` does the same) and
-  `after` timers live on Tcl's own timer queue — both drained by
-  `Tcl_DoOneEvent` regardless of the platform notifier. The notifier's
-  only real job is to stop trying to wait.
+  block. Most events don't need it: surftcl channels put their
+  readability on Tcl's generic event queue with `Tcl_QueueEvent`
+  (reflected `chan postevent` does the same) and `after` timers live on
+  Tcl's own timer queue — both drained by `Tcl_DoOneEvent` regardless of
+  the platform notifier. What it does look after is anything with a file
+  descriptor, by asking `poll()` whenever Tcl looks for work. As on a
+  desktop, an ordinary file is always ready.
 - **`src/surftclAppInit.c`** — `main` installs the notifier, then registers
   `SurfTclMainLoop` with `emscripten_set_main_loop(loop, 0, 0)`: the
   browser calls it on every requestAnimationFrame tick, and it runs one
@@ -31,7 +32,8 @@ Two files:
   this one queue. (TODO recorded in the
   code: flush the whole ready queue per tick instead of one event — if
   Tcl events ever visibly lag the browser, the one-event-per-frame
-  cadence is the first suspect.)
+  cadence is the first suspect. It would need a time limit as well: with
+  a `fileevent` on an ordinary file, the queue is never empty.)
 
 What this gives, concretely:
 
@@ -57,7 +59,11 @@ infinite busy-spin that hangs the page. -1 is the notifier's "can't
 wait, would deadlock" signal (the stock select notifier returns it for
 the no-fds/no-timeout case, tclSelectNotfy.c); it's what makes `vwait`
 fail fast. For a finite timeout (a poll, e.g. `TCL_DONT_WAIT` handing
-down a zero `Tcl_Time`), 0 is correct: we polled, nothing was ready.
+down a zero `Tcl_Time`), 0 is correct: we polled, and that's all.
+
+The same spin is waiting in the file handlers. A file that is always ready
+must not count as something happening while its last event is still queued,
+or a wait that ignores file events never gives up (`fileevent-2.2`).
 
 ### The idiom
 
