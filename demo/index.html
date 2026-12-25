@@ -227,7 +227,7 @@ function SurfTclTerminal({ mount, prompt = "% ", onLine = () => {} }) {
 }
 
 // Boot: wire the terminal to the Tcl interpreter once the wasm is ready.
-import("./surftcl-bootstrap.mjs").then((surftcl) => { 
+import("../build/surftcl-bootstrap.mjs").then((surftcl) => { 
   let interp = surftcl.default;
     const term = SurfTclTerminal({
       mount: document.getElementById("term"),
@@ -267,50 +267,15 @@ import("./surftcl-bootstrap.mjs").then((surftcl) => {
     });
     interp.GrantEval();
 
-    // JS-side packages. Each is a small Tcl module that uses the granted
-    // `eval` to install its JS shims at require-time, then exposes a Tcl
-    // surface. Fetched here, dropped into the in-wasm filesystem, added
-    // to auto_path. They're not pre-required — the user runs
-    // `package require surftcl::json` (etc) themselves, demonstrating the
-    // bootstrap-then-seal flow: require what you want, then revoke eval.
-    const packageFiles = [
-      "packages/wacl-json/pkgIndex.tcl",
-      "packages/wacl-json/wacl-json.tcl",
-      "packages/wacl-dom/pkgIndex.tcl",
-      "packages/wacl-dom/wacl-dom.tcl",
-    ];
-
-    function installPackages() {
-      // Package source lives at the repo root (../packages/…), one level
-      // up from the demo; the in-wasm destination stays /packages/….
-      return Promise.all(packageFiles.map((p) =>
-        fetch("../" + p).then((r) => {
-          if (!r.ok) throw new Error(p + ": " + r.status);
-          return r.text();
-        }).then((body) => {
-          const fullPath = "/" + p;
-          const dir = fullPath.substring(0, fullPath.lastIndexOf("/"));
-          try { interp.Module.FS.mkdirTree(dir); } catch (e) {}
-          interp.Module.FS.writeFile(fullPath, body);
-        })
-      )).then(() => {
-        interp.Eval("lappend auto_path /packages");
-      });
-    }
-
     term.write("surftcl " + surftcl.VERSION +
                " — Tcl " + interp.Eval("info patchlevel") + "\n");
     term.write("type tcl. enter submits, shift+enter for a newline.\n");
     term.write("JS bridge: ::surftcl::js::call NAME ARGLIST; granted: " +
                interp.Eval("::surftcl::js::names") + "\n");
 
-    installPackages().then(() => {
-      term.write("packages: surftcl::json, surftcl::dom " +
-                 "(package require <name>; then ::surftcl::js::revoke eval); " +
-                 "surftcl::chan is built in\n\n");
-    }).catch((e) => {
-      term.writeErr("package install failed: " + e + "\n\n");
-    });
+    term.write("packages: surftcl::json, surftcl::dom " +
+               "(package require <name>; then ::surftcl::js::revoke eval); " +
+               "surftcl::chan is built in\n\n");
 
     term.focus();
 

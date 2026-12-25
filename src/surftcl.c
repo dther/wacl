@@ -360,7 +360,7 @@ SurfTcl_Init(Tcl_Interp *interp)
     SurfTcl_ChanInit(interp);
 
     Tcl_PkgProvide(interp, "surftcl", SURFTCL_VERSION);
-    return TCL_OK;
+    return Tcl_EvalFile(interp, "//zipfs:/lib/surftcl/init.tcl");
 }
 
 

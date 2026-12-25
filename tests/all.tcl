@@ -2,7 +2,7 @@
 #
 # Sources every *.test file in this directory, in lexical order, in the
 # same interpreter. We don't use tcltest::runAllTests because it spawns
-# a child interp per test file — child interps don't share our wacl-*
+# a child interp per test file — child interps don't share our
 # packages (or the host-granted `eval`) with the parent, so each test
 # file would have to redo the bootstrap from scratch and the JS-side
 # eval grant wouldn't survive at all.

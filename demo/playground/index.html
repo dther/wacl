@@ -5,12 +5,6 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>surftcl playground — DOM from Tcl</title>
 
-<!--
-  The playground sits one directory below the surftcl artifacts, so the
-  module import is ../surftcl-bootstrap.mjs and the package fetches use
-  explicit ../../ prefixes back to the repo root.
--->
-
 <style>
 :root {
   --bg:        #0e0e1a;
@@ -474,64 +468,41 @@ if {[catch {package require surftcl::json} err]} {
 puts "still granted: [::surftcl::js::names]"` }
 ];
 
-import("../surftcl-bootstrap.mjs").then((surftcl) => {
+import("../../build/surftcl-bootstrap.mjs").then((surftcl) => {
   const interp = surftcl.default;
 
   interp.stdout.sink = (t) => appendOut(t);
   interp.stderr.sink = (t) => appendOut(t, "err");
 
-  // The playground is a development surface. We grant `eval` for the
-  // package install and leave it granted so users can poke from the
-  // editor. A real app would `::surftcl::js::revoke eval` after the
+  // The playground is a development surface. We grant `eval` so that
+  // surftcl::dom can install itself, and leave it granted so users can
+  // poke from the editor. A real app would `::surftcl::js::revoke eval` after the
   // requires it cares about — the "seal the bridge" example does exactly
   // that, live.
   interp.js.register("alert", function (args) { window.alert(args.join(" ")); });
   interp.GrantEval();
 
-  const packageFiles = [
-    "packages/wacl-json/pkgIndex.tcl",
-    "packages/wacl-json/wacl-json.tcl",
-    "packages/wacl-dom/pkgIndex.tcl",
-    "packages/wacl-dom/wacl-dom.tcl",
-  ];
+  interp.Eval("package require surftcl::dom");
 
-  Promise.all(packageFiles.map((p) =>
-    fetch("../../" + p).then((r) => {
-      if (!r.ok) throw new Error(p + ": " + r.status);
-      return r.text();
-    }).then((body) => {
-      const full = "/" + p;
-      const dir = full.substring(0, full.lastIndexOf("/"));
-      try { interp.Module.FS.mkdirTree(dir); } catch (e) {}
-      interp.Module.FS.writeFile(full, body);
-    })
-  )).then(() => {
-    interp.Eval("lappend auto_path /packages");
-    interp.Eval("package require surftcl::dom");
-
-    // Examples ribbon.
-    examples.forEach((ex) => {
-      const b = document.createElement("button");
-      b.textContent = ex.name;
-      b.title = "click to load + run; then edit and Ctrl-Enter";
-      b.onclick = () => {
-        editorEl.value = ex.script;
-        runEditor();
-        editorEl.focus();
-      };
-      examplesEl.appendChild(b);
-    });
-
-    // Seed the editor.
-    editorEl.value = examples[0].script;
-
-    appendOut("ready · surftcl " + surftcl.VERSION +
-              " · Tcl " + interp.Eval("info patchlevel") + "\n", "echo");
-    loadingEl.classList.add("gone");
-  }).catch((e) => {
-    appendOut("package install failed: " + e + "\n", "err");
-    loadingEl.textContent = "load failed — see Output";
+  // Examples ribbon.
+  examples.forEach((ex) => {
+    const b = document.createElement("button");
+    b.textContent = ex.name;
+    b.title = "click to load + run; then edit and Ctrl-Enter";
+    b.onclick = () => {
+      editorEl.value = ex.script;
+      runEditor();
+      editorEl.focus();
+    };
+    examplesEl.appendChild(b);
   });
+
+  // Seed the editor.
+  editorEl.value = examples[0].script;
+
+  appendOut("ready · surftcl " + surftcl.VERSION +
+            " · Tcl " + interp.Eval("info patchlevel") + "\n", "echo");
+  loadingEl.classList.add("gone");
 
   // Eval is synchronous: a long-running script holds the tab until it
   // returns. The cooperative idiom for staged work is `after`-scheduled

@@ -11,11 +11,9 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const here    = path.dirname(fileURLToPath(import.meta.url));
-const demoDir = path.resolve(here, '..', 'wacl-minimal-demo');
-
-const bootstrap = path.join(demoDir, 'surftcl-bootstrap.mjs');
+const bootstrap = path.resolve(here, '..', 'build', 'surftcl-bootstrap.mjs');
 if (!fs.existsSync(bootstrap)) {
-  console.error('missing built module in wacl-minimal-demo/ — run `make` first');
+  console.error('missing build/surftcl-bootstrap.mjs — run `make` first');
   process.exit(2);
 }
 

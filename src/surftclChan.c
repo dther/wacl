@@ -379,8 +379,6 @@ SurfTcl_ChanInit(Tcl_Interp *interp)
             surftcl_ChanOpenCmd, NULL, NULL);
     Tcl_CreateObjCommand(interp, "::surftcl::chan::names",
             surftcl_ChanNamesCmd, NULL, NULL);
-    Tcl_Eval(interp, "namespace eval ::surftcl::chan"
-            " {namespace export open names; namespace ensemble create}");
     /*
      * Provided by the runtime itself now, so it versions with the runtime
      * and `package require surftcl::chan` keeps working with no package

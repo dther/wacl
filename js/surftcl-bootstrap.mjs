@@ -41,7 +41,7 @@ export class TclException extends Error {
 
 export class TclPanic extends Error {
   /* A Tcl_Panic surfacing in JS. The C panic proc (SurfTclPanicProc in
-   * opt/surftclAppInit.c) formats the message, reports it through
+   * src/surftclAppInit.c) formats the message, reports it through
    * SurfTcl.onError, then constructs and throws one of these via
    * Module.TclPanic — the throw unwinds straight through the wasm frames,
    * so the interpreter's C stack is abandoned mid-flight. A TclPanic is
@@ -69,7 +69,7 @@ Module.TclPanic = TclPanic;
 
 // Tcl's stdin is NOT the Emscripten fd-0 device: the C side installs a
 // surftcl channel as stdin before anything acquires fd 0 (see
-// SurfTcl_InstallStdChannel in opt/surftclChan.c), which is what makes
+// SurfTcl_InstallStdChannel in src/surftclChan.c), which is what makes
 // `chan eof stdin` honest and `chan event readable stdin` real.
 // SurfTcl.stdin is that channel's attach surface — write(text)/close().
 // stdout/stderr stay on Emscripten devices below: write-only streams
@@ -161,7 +161,7 @@ export const JsFunctionRegistry = {
    * calls them via `::surftcl::js::call NAME ARG_LIST`; the list elements arrive
    * on the JS side as a single array argument of strings. The Tcl bridge is
    * type-blind — all marshalling and any application-level type checking is
-   * up to the JS function. See opt/wacl.c for the C-side protocol.
+   * up to the JS function. See src/wacl.c for the C-side protocol.
    *
    * The host may revoke any granted function. This is the lever for the
    * bootstrap-then-seal pattern: page registers `eval` (and whatever else it
@@ -431,7 +431,7 @@ class JsStringTclObj {
   };
 }
 
-// The JS side of the surftcl channel (C core in opt/surftclChan.c),
+// The JS side of the surftcl channel (C core in src/surftclChan.c),
 // exposed as SurfTcl.chan. Tcl opens channels (`surftcl::chan open NAME`);
 // the page attaches by name to exchange bytes with them. A channel is
 // inert until attached: Tcl-side writes are dropped, and the input queue
@@ -488,7 +488,7 @@ const SurfTclChanRegistry = {
     return joined === '' ? [] : joined.split(' ');
   },
 
-  // Called from the wasm side (EM_ASM in opt/surftclChan.c). _deliver must
+  // Called from the wasm side (EM_ASM in src/surftclChan.c). _deliver must
   // not throw back into the C output proc, so callback failures route
   // through the failure surface instead.
   _deliver(name, ptr, len) {
@@ -834,6 +834,6 @@ Module['postRun'] = () => {
 
 await createSurfTcl(Module);
 
-// See SURFTCL_VERSION in `opt/surftcl.h`. Single source of truth.
+// See SURFTCL_VERSION in `src/surftcl.h`. Single source of truth.
 export const VERSION = SurfTcl.Eval("package provide surftcl");
 export default SurfTcl;

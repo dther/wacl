@@ -1,6 +1,6 @@
 # surftcl::chan — tcltest suite.
 #
-# Covers the C-core channel (opt/surftclChan.c): open/names, the
+# Covers the C-core channel (src/surftclChan.c): open/names, the
 # BADNAME/EXISTS guards, close bookkeeping on both sides, the byte
 # round-trip in both directions (JS->Tcl via `chan read`, Tcl->JS via
 # `onData`), EOF-after-drain semantics for a JS-side close, and readable-
@@ -9,7 +9,7 @@
 #
 # On `vwait`: it can't be used here. On the main thread a blocking `vwait`
 # can't yield to the JS loop that would produce the event, so it raises
-# `TCL EVENT NO_SOURCES` at once (see opt/surftclNotifier.c). Tests pump
+# `TCL EVENT NO_SOURCES` at once (see src/surftclNotifier.c). Tests pump
 # with `update` instead.
 #
 # This suite runs identically headless and in the browser — the channel

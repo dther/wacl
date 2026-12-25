@@ -77,7 +77,7 @@ main(int argc, char** argv)
      * Swap in the non-blocking main-thread notifier before anything touches
      * the notifier (it initialises lazily on first use). From here on Tcl
      * never blocks waiting for an event; the rAF main loop below pumps
-     * Tcl_DoOneEvent. See opt/surftclNotifier.c.
+     * Tcl_DoOneEvent. See src/surftclNotifier.c.
      */
     SurfTcl_InstallNotifier();
 
@@ -94,6 +94,9 @@ main(int argc, char** argv)
     Tcl_FindExecutable("surftcl");
     if (TclZipfs_Mount(NULL, "/lib/tcl.zip", "//zipfs:/lib/tcl", NULL) != TCL_OK) {
         printf("SurfTcl: failed to mount embedded tcl_library zip\n");
+    }
+    if (TclZipfs_Mount(NULL, "/lib/surftcl.zip", "//zipfs:/lib/surftcl", NULL) != TCL_OK) {
+        printf("SurfTcl: failed to mount embedded surftcl zip\n");
     }
 
     mainInterp = Tcl_CreateInterp();

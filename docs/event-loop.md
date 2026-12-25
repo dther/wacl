@@ -16,7 +16,7 @@ so we resume cleanly rather than re-derive.
 
 Two files:
 
-- **`opt/surftclNotifier.c`** — installs, via `Tcl_SetNotifier` at the
+- **`src/surftclNotifier.c`** — installs, via `Tcl_SetNotifier` at the
   top of `main` (no Tcl-source patch), a notifier that refuses to
   block. Almost all of it is stubs, deliberately: channel readability
   lands on Tcl's generic event queue (surftcl channels queue it C-side
@@ -24,7 +24,7 @@ Two files:
   `after` timers live on Tcl's own timer queue — both drained by
   `Tcl_DoOneEvent` regardless of the platform notifier. The notifier's
   only real job is to stop trying to wait.
-- **`opt/surftclAppInit.c`** — `main` installs the panic proc and the
+- **`src/surftclAppInit.c`** — `main` installs the panic proc and the
   notifier, claims stdin as a surftcl channel, mounts the library zip,
   runs `Tcl_Init` + `SurfTcl_Init`, then registers
   `SurfTclMainLoop` with `emscripten_set_main_loop(loop, 0, 0)`: the
@@ -105,7 +105,7 @@ Reading `tcl/unix/tclSelectNotfy.c` + `generic/tclNotify.c` directly:
 Wire **just the channels** and let the bytestream be the abstraction
 everything else rides on. Application event channels are in-memory byte
 buffers exposed as `surftcl::chan` channels — a C channel type
-(`opt/surftclChan.c`), **no Emscripten pipes**: JS appends bytes
+(`src/surftclChan.c`), **no Emscripten pipes**: JS appends bytes
 (`Runtime.chan.attach(NAME).write(...)`), the C side queues the
 readable notification (`Tcl_QueueEvent` → `Tcl_NotifyChannel`), and the
 next pump fires the `fileevent`. DOM events, fetch responses, WebSocket
@@ -189,7 +189,7 @@ Verified against `tclExecute.c` during the spike; mechanism-independent:
   ("defer with `after`").
 - **JS-entry `SurfTcl_Eval` forces `TCL_EVAL_GLOBAL`** so a re-entrant
   eval during a suspension doesn't inherit the parked proc's locals.
-  This survives in `opt/surftcl.c` today — it's correct regardless
+  This survives in `src/surftcl.c` today — it's correct regardless
   (a JS-initiated evaluation is a fresh top-level call), and it's
   already in place for the JSPI era.
 - The `update`-wrapper integration layer is pure Tcl (six lines); what

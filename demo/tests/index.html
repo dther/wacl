@@ -158,25 +158,11 @@ function appendLog(text, isStderr) {
   wrapEl.scrollTop = wrapEl.scrollHeight;
 }
 
-// Each entry: [URL relative to this page, destination in the in-wasm FS].
-// Packages are first-party source at the repo root, two levels up —
-// ../../packages/... Tests also live at the repo root — ../../tests/...
-// Decoupling source URL from destination path keeps the relative-URL
-// awkwardness from leaking into the source-on-Tcl-side paths.
-const filesToInject = [
-  ["../../packages/wacl-json/pkgIndex.tcl", "/packages/wacl-json/pkgIndex.tcl"],
-  ["../../packages/wacl-json/wacl-json.tcl","/packages/wacl-json/wacl-json.tcl"],
-  ["../../packages/wacl-dom/pkgIndex.tcl",  "/packages/wacl-dom/pkgIndex.tcl"],
-  ["../../packages/wacl-dom/wacl-dom.tcl",  "/packages/wacl-dom/wacl-dom.tcl"],
-  ["../../tests/all.tcl",                  "/tests/all.tcl"],
-  ["../../tests/wacl-json.test",           "/tests/wacl-json.test"],
-  ["../../tests/wacl-dom.test",            "/tests/wacl-dom.test"],
-  ["../../tests/wacl-chan.test",           "/tests/wacl-chan.test"],
-  ["../../tests/wacl-bridge.test",         "/tests/wacl-bridge.test"],
-  ["../../tests/wacl-stdio.test",          "/tests/wacl-stdio.test"],
-];
+// Fetched from the repo's tests/ into the same place in the in-wasm FS.
+const testFiles = ["all.tcl", "bridge.test", "chan.test", "dom.test",
+                   "json.test", "stdio.test"];
 
-import("../surftcl-bootstrap.mjs").then((surftcl) => {
+import("../../build/surftcl-bootstrap.mjs").then((surftcl) => {
   let interp = surftcl.default;
     interp.stdout.sink = (t) => appendLog(t, false);
     interp.stderr.sink = (t) => appendLog(t, true);
@@ -184,19 +170,15 @@ import("../surftcl-bootstrap.mjs").then((surftcl) => {
     // Grant eval — the packages still need it for their JS shim install.
     interp.GrantEval();
 
-    function fetchTo([url, dest]) {
-      return fetch(url).then((r) => {
-        if (!r.ok) throw new Error(url + ": HTTP " + r.status);
+    function fetchTest(name) {
+      return fetch("../../tests/" + name).then((r) => {
+        if (!r.ok) throw new Error(name + ": HTTP " + r.status);
         return r.text();
-      }).then((body) => {
-        const dir = dest.substring(0, dest.lastIndexOf("/"));
-        try { interp.Module.FS.mkdirTree(dir); } catch (e) {}
-        interp.Module.FS.writeFile(dest, body);
-      });
+      }).then((body) => interp.Module.FS.writeFile("/tests/" + name, body));
     }
 
-    Promise.all(filesToInject.map(fetchTo)).then(() => {
-      interp.Eval("lappend auto_path /packages");
+    interp.Module.FS.mkdirTree("/tests");
+    Promise.all(testFiles.map(fetchTest)).then(() => {
       statusEl.textContent = "running…";
       statusEl.className = "running";
 
