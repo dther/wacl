@@ -79,6 +79,7 @@ function enterTcl(call, interp = null) {
   }
   backToTcl();
   const outer = clock;
+  if (outer === STOPPED_CLOCK) Module._SurfTcl_ForgetMemoryUse();
   clock = { interp, start: countedTime(), stopped: false };
   try { return call(); }
   catch (e) { throw fatal = e; }
@@ -101,7 +102,8 @@ function enterTcl(call, interp = null) {
 // script's fault. So a stretch of JS as long as that isn't counted.
 const DIALOG = 1000;  // ms
 
-let clock = { interp: null, start: Infinity };
+const STOPPED_CLOCK = { interp: null, start: Infinity };  // when Tcl isn't running
+let clock = STOPPED_CLOCK;
 let leftTcl = 0, notCounted = 0;
 
 const countedTime = () => performance.now() - notCounted;
@@ -740,6 +742,16 @@ const SurfTcl = {
   TclResult, TclException, TclPanic,
   stdin: null, stdout: null, stderr: null,  // BridgeChannels, once Tcl is running
 
+  // How much memory all the interpreters together may use, in bytes. When Tcl
+  // needs more than this, the script that's running is stopped with a "memory
+  // limit exceeded" error that it can't catch.
+  //
+  // Tcl can never have more than 2GB, and running out is fatal. The default is as
+  // much as possible, less what it takes to stop a script safely, so there is
+  // little use in setting it higher. Phones may offer far less than this, and
+  // close the page instead.
+  memoryLimit: 1.75 * 2 ** 30,
+
   loadZip(data, mountPoint) {
     /* Mounts a zip file where every interpreter can read it, and returns the
      * path that it's at. This is how to give Tcl files:
@@ -814,6 +826,7 @@ const SurfTcl = {
   // For the C side, which has no other way to reach into this module.
   tclObjToString,
   _outOfTime: outOfTime,
+  _stopping() { clock.stopped = true; },
   _panicked(message) {
     fatal = new TclPanic(message);
     try { this.onError("panic", fatal); } catch {}

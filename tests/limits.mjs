@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// Tests that a script which runs for too long is stopped, and that nothing else
-// is. The suites can't: they run inside a single call into Tcl, and so against
-// a single clock.
+// Tests that a script which takes too long, or too much memory, is stopped, and
+// that nothing else is. The suites can't: they run inside a single call into Tcl,
+// and so against a single clock.
 //
-// Usage:  node tests/time-limit.mjs   (or `make test`, which builds first)
+// Usage:  node tests/limits.mjs   (or `make test`, which builds first)
 
 import assert from 'node:assert/strict';
 import SurfTcl from '../build/surftcl-bootstrap.mjs';
@@ -119,5 +119,64 @@ interp.Eval('unset reported; after 0 {while 1 {catch {surftcl::js::call again}}}
 await sleep(1000);
 assert.equal(interp.Eval('set reported'), 'time limit exceeded');
 
-console.log('time limit: ok');
+// ---- Memory ----
+
+// The heap never shrinks, so every limit here is a little more than it has now.
+const MB = 2 ** 20;
+const heap = () => SurfTcl.Module.HEAPU8.length;
+const allow = (bytes) => { SurfTcl.memoryLimit = heap() + bytes; };
+
+function fillsUp(interp, script) {
+  allow(10 * MB);
+  assert.throws(() => interp.Eval(script), (e) => e instanceof TclException
+    && e.errorCode === 'TCL LIMIT MEMORY' && e.errorMessage.endsWith('memory limit exceeded'), script);
+  assert.equal(interp.Eval('catch {expr {1 / 0}} message; set message'), 'divide by zero');
+}
+
+assert.equal(SurfTcl.memoryLimit, 1.75 * 2 ** 30);
+
+const greedy = newInterp(20_000);
+new BridgedJsFunction('elsewhere', () => interp.Eval('expr 1'), { interps: [greedy] });
+const HOARD = 'proc hoard {} {while 1 {lappend l [string repeat a 10000]}}';
+greedy.Eval(`${HOARD}; interp create child; child eval {${HOARD}}; interp create -safe safe; safe eval {${HOARD}}`);
+
+fillsUp(greedy, 'hoard');
+fillsUp(greedy, 'proc f {} {while 1 {catch {lappend l [string repeat a 10000]}}}; f');
+fillsUp(greedy, 'proc g {} {while 1 {lappend l [string repeat a 10000]; surftcl::js::call elsewhere}}; g');
+for (const child of ['child', 'safe']) {
+  fillsUp(greedy, `${child} eval hoard`);
+  assert.equal(greedy.Eval(`${child} eval {expr {6 * 7}}`), '42');
+}
+
+// A child that wasn't running isn't affected.
+greedy.Eval('child eval {after 0 {set idle ran}}');
+fillsUp(greedy, 'hoard');
+await sleep(100);
+assert.equal(greedy.Eval('child eval {set idle}'), 'ran');
+
+allow(10 * MB);
+greedy.Eval(`
+  proc report {message options} { set ::reported $message }
+  interp bgerror {} report
+  after 0 hoard
+  after 10 {set next ran}
+`);
+await sleep(1000);
+assert.equal(greedy.Eval('list $reported $next'), '{memory limit exceeded} ran');
+
+// Tcl can't make an interpreter halfway, so it's stopped after that.
+fillsUp(greedy, 'while 1 {interp create}');
+
+// The page can take what it likes, and the next script isn't blamed for it.
+allow(10 * MB);
+const before = heap();
+assert.throws(() => SurfTcl.loadZip(new Uint8Array(before), 'not-a-zip'));
+assert.ok(heap() > SurfTcl.memoryLimit);
+assert.equal(greedy.Eval('for {set i 0} {$i < 1000} {incr i} {}; set i'), '1000');
+
+SurfTcl.memoryLimit = Infinity;
+const size = heap();
+assert.equal(greedy.Eval(`string length [string repeat a ${size}]`), String(size));
+
+console.log('limits: ok');
 process.exit(0);

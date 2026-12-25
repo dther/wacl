@@ -29,9 +29,9 @@ CFLAGS_SURFTCL = $(OPTIMIZE) -DSTATIC_BUILD=1 -DBUILD_tcl -Isrc \
 
 # The stack has to outlast Tcl's nesting limit, or runaway recursion overwrites
 # memory instead of being an error. Emscripten's default of 64KB is good for 55
-# nested variable traces. The --wrap is explained in src/surftclLimit.c.
+# nested variable traces. The --wraps are explained in src/surftclLimit.c.
 LDFLAGS_SURFTCL = $(OPTIMIZE) \
-    -Wl,--wrap=Tcl_CreateInterp \
+    -Wl,--wrap=Tcl_CreateInterp -Wl,--wrap=emscripten_resize_heap \
     -s STACK_SIZE=5MB \
     -s MODULARIZE -s EXPORT_ES6 -s EXPORT_NAME=createSurfTcl \
     -s FORCE_FILESYSTEM=1 \
@@ -49,7 +49,8 @@ EXPORTS = _main \
     _SurfTcl_ReleaseObj _SurfTcl_GetDictValue \
     _SurfTcl_AppInit _SurfTcl_EvalObj _SurfTcl_GetVersion _SurfTcl_Panic \
     _SurfTcl_OpenStdChan _SurfTcl_ChanAppend _SurfTcl_ChanEnd \
-    _SurfTcl_TakeTurn _SurfTcl_ResumeStopped _TclZipfs_MountBuffer _Tcl_AttemptAlloc _Tcl_Free \
+    _SurfTcl_TakeTurn _SurfTcl_ResumeStopped _SurfTcl_ForgetMemoryUse \
+    _TclZipfs_MountBuffer _Tcl_AttemptAlloc _Tcl_Free \
     _SurfTcl_CreateInterp _Tcl_DeleteInterp _Tcl_Preserve _Tcl_Release \
     _Tcl_GetObjResult _Tcl_SetObjResult _Tcl_SetObjErrorCode _Tcl_GetReturnOptions \
     _Tcl_NewListObj _Tcl_ListObjAppendElement
@@ -62,7 +63,7 @@ DIST     = build/surftcl-bootstrap.mjs build/surftcl-eval.mjs \
            build/surftcl.mjs build/surftcl.wasm
 PACKAGES = $(patsubst tcl/%/pkgIndex.tcl,build/surftcl-%.zip,$(wildcard tcl/*/pkgIndex.tcl))
 
-.PHONY: all test test-suites test-main-loop test-time-limit test-panic test-upstream packages surftcl-demo clean distclean fullclean
+.PHONY: all test test-suites test-main-loop test-limits test-panic test-upstream packages surftcl-demo clean distclean fullclean
 .DELETE_ON_ERROR:
 
 all: $(DIST) build/tests.zip
@@ -139,7 +140,7 @@ $(PACKAGES): build/surftcl-%.zip: $(shell find tcl -type f)
 
 # `env node`, not bare node: emsdk_env.sh puts a *directory* named node/
 # first in PATH, and make's own exec stops there instead of searching on.
-test: test-suites test-main-loop test-time-limit test-panic
+test: test-suites test-main-loop test-limits test-panic
 
 test-suites: all
 	env node tests/run-headless.mjs
@@ -147,8 +148,8 @@ test-suites: all
 test-main-loop: all
 	env node tests/main-loop.mjs
 
-test-time-limit: all
-	env node tests/time-limit.mjs
+test-limits: all
+	env node tests/limits.mjs
 
 test-panic: all
 	env node tests/panic-smoke.mjs

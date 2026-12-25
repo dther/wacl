@@ -17,5 +17,6 @@ void SurfTcl_InstallNotifier(void);             /* surftclNotifier.c */
 int SurfTcl_NextTimer(void);                    /* surftclNotifier.c */
 int SurfTcl_OutOfTime(void);                    /* surftclLimit.c */
 int SurfTcl_CheckLimit(Tcl_Interp *interp);     /* surftclLimit.c */
+void SurfTcl_InstallMemoryLimit(void);          /* surftclLimit.c */
 
 #endif /* _SURFTCL_H_ */

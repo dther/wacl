@@ -115,5 +115,6 @@ main(void)
             || TclZipfs_Mount(NULL, "/lib/surftcl.zip", "//zipfs:/lib/surftcl", NULL) != TCL_OK) {
         Tcl_Panic("failed to mount the embedded script libraries");
     }
+    SurfTcl_InstallMemoryLimit();
     return 0;
 }

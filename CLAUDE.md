@@ -58,6 +58,10 @@ The class comments in `surftcl-bootstrap.mjs` are the API documentation.
   gets one when its next timer is due. See `docs/event-loop.md`.
 - **A script that holds up the page is stopped** after `interp.timeLimit`, which
   is 10 seconds by default (`src/surftclLimit.c`). The test runners turn it off.
+- **So is one that uses too much memory**, past `SurfTcl.memoryLimit`. That's for
+  the whole page, since interpreters share a heap. Running out is fatal, so the
+  default leaves 256MB of Tcl's 2GB to stop in. A string that keeps doubling can
+  use that up between two checks, and each stop leaves a little less.
 - **stdin, stdout and stderr are channels owned by the page**, the same kind that
   `surftcl::chan open` makes (`src/surftclChan.c`). Emscripten's devices can't
   tell "nothing yet" from end-of-file.

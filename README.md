@@ -65,6 +65,8 @@ Put the four files that `make` leaves in `build/` (`surftcl-bootstrap.mjs`,
   tab that's in the background.
 - Stopping a script that won't stop. `while 1 {}` is an error after 10 seconds,
   instead of a frozen tab. `interp.timeLimit = 60_000` gives an interpreter longer.
+- Stopping a script before it uses up the memory, which would be the end of every
+  interpreter on the page. `SurfTcl.memoryLimit` is 1.75GB unless you lower it.
 - Giving Tcl files, as a zip: `SurfTcl.loadZip(bytes, "app")` puts them under
   `//zipfs:/app`. Tcl's own `open` works too, on files that last until the page is
   closed.
@@ -78,6 +80,11 @@ something that only the page could supply. Leaving out two exhaustive tables of 
 data, Tcl's own test suite has about 80,000 tests. SurfTcl fails about 170 of them
 and skips another 6,700; five of the 175 files stop partway. They're listed in
 `tests/upstream/known-failures.txt`.
+
+**Mind the memory if your page is meant for phones.** Tcl can have 2GB at the very
+most, which all the interpreters share, and a phone may offer far less. By [one
+report](https://bugs.webkit.org/show_bug.cgi?id=269777), iOS can only be relied on
+for about 300MB. Past that it may close the page, with no error for Tcl to catch.
 
 ## How do I build?
 
