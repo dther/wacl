@@ -9,16 +9,9 @@
 # the package; skipping is the honest option until a real DOM-in-CI
 # (jsdom or similar) is wired deliberately.
 #
-# On handler *firing*: now that the re-entrant eval-fence is gone, a
-# native dispatch — `surftcl::dom call … click`, which fires the listener
-# synchronously inside the current Tcl_Eval frame — runs the bound script
-# for real (the listener's re-entrant `surftcl.Eval` used to be refused; it
-# isn't any more). So dom-bind-3.1 exercises bind → fire → handler, and
-# passes. What it does NOT cover is a *real* event-loop-deferred dispatch:
-# a genuine user click fires from the JS event loop between frames, and
-# observing that from a test needs the "yield to the event loop" construct
-# we haven't built yet (see docs/event-loop.md). Synchronous dispatch is
-# as far as a test can honestly reach today; the async case waits on yield.
+# dom-bind-3.1 fires its handler with `surftcl::dom call … click`, which
+# dispatches synchronously. A real click arrives from the browser's event loop
+# instead, and a test can't wait for one without a way to suspend Tcl.
 #
 # Fixtures: every test builds its sandbox under a single #wdt container
 # appended to <body>, with element ids/classes prefixed `wdt-` so a
