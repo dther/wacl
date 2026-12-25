@@ -13,8 +13,8 @@ versions of most of them are in the history of `CLAUDE.md`.
 
 ## Packaging
 
-- **One zip for desktop and web.** Mount an `app.zip` and run its `main.tcl`, as
-  a desktop Tcl does with a zip appended to it. An app that works in `wish`
+- **One zip for desktop and web.** Mount an `app.zip` (`SurfTcl.loadZip` does
+  that much) and run its `main.tcl`, as a desktop Tcl does with a zip appended to it. An app that works in `wish`
   should work here unchanged.
 - **`surftcl::mount URL MOUNTPOINT`** is the whole of the planned interface for
   getting packages. No registry, no resolver, no lock files: if you don't use
@@ -26,6 +26,8 @@ versions of most of them are in the history of `CLAUDE.md`.
 
 ## The bridge
 
+- **Reopening a standard channel.** Once the page has closed stdin, or every
+  interpreter has closed stdout, it's gone until the page is reloaded.
 - **`surftcl::pledge`**, after OpenBSD's: name the packages you'll use, which
   loads them and then seals `eval` for good.
 - **`errorInfo` across the bridge.** Carry JS stack traces into Tcl's, and keep

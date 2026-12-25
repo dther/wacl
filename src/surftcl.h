@@ -14,5 +14,6 @@
 int SurfTcl_Init(Tcl_Interp *interp);           /* surftcl.c */
 int SurfTcl_ChanInit(Tcl_Interp *interp);       /* surftclChan.c */
 void SurfTcl_InstallNotifier(void);             /* surftclNotifier.c */
+int SurfTcl_NextTimer(void);                    /* surftclNotifier.c */
 
 #endif /* _SURFTCL_H_ */

@@ -139,9 +139,8 @@ function classify(text) {
   return null;
 }
 
-// We get bytes byte-by-byte from FS.init via the line-buffered emit,
-// arriving here as text chunks that may include newlines mid-chunk.
-// Split on newlines so the classifier sees one line at a time.
+// Text arrives as Tcl flushes it, which can be several lines at once. Split on
+// newlines so the classifier sees one line at a time.
 function appendLog(text, isStderr) {
   for (const line of text.split(/(?<=\n)/)) {
     if (line === "") continue;
@@ -158,33 +157,25 @@ function appendLog(text, isStderr) {
   wrapEl.scrollTop = wrapEl.scrollHeight;
 }
 
-// Fetched from the repo's tests/ into the same place in the in-wasm FS.
-const testFiles = ["all.tcl", "bridge.test", "chan.test", "dom.test",
-                   "fileevent.test", "json.test", "stdio.test"];
-
 Promise.all([
   import("../../build/surftcl-bootstrap.mjs"),
   import("../../build/surftcl-eval.mjs"),
 ]).then(async ([{ default: SurfTcl }, { GrantEval }]) => {
-  SurfTcl.stdout.sink = (t) => appendLog(t, false);
-  SurfTcl.stderr.sink = (t) => appendLog(t, true);
+  SurfTcl.stdout.onText = (t) => appendLog(t, false);
+  SurfTcl.stderr.onText = (t) => appendLog(t, true);
 
   const interp = new SurfTcl.Interp();
   // The suites define the JS functions they test from the inside.
   GrantEval(interp);
   Object.assign(window, { SurfTcl, interp });
 
-  const { FS } = SurfTcl.Module;
-  FS.mkdirTree("/tests");
-  await Promise.all(testFiles.map(async (name) => {
-    const r = await fetch("../../tests/" + name);
-    if (!r.ok) throw new Error(name + ": HTTP " + r.status);
-    FS.writeFile("/tests/" + name, await r.text());
-  }));
+  const zip = await fetch("../../build/tests.zip");
+  if (!zip.ok) throw new Error("tests.zip: HTTP " + zip.status);
+  const tests = SurfTcl.loadZip(await zip.arrayBuffer(), "tests");
 
   statusEl.textContent = "running…";
   statusEl.className = "running";
-  interp.Eval("source /tests/all.tcl");
+  interp.Eval(`source ${tests}/all.tcl`);
 
   // tcltest tracks totals in ::tcltest::numTests; we deliberately don't call
   // cleanupTests anywhere so the counts persist past the source.

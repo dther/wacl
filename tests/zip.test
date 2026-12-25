@@ -1,0 +1,84 @@
+# SurfTcl.loadZip — tcltest suite.
+#
+# These files got here through loadZip, so the ordinary case is covered before
+# the first test runs. Needs the host-granted `eval`.
+
+package require tcltest
+package require surftcl::chan
+namespace import ::tcltest::*
+
+proc js {code} { ::surftcl::js::call eval $code }
+
+# Makes a zip holding hello.txt, and leaves its bytes in JS as globalThis.zip.
+proc makeZip {} {
+    file mkdir /tmp/zip-test
+    set f [open /tmp/zip-test/hello.txt w]
+    puts -nonewline $f "hello from a zip"
+    close $f
+    zipfs mkzip /tmp/zip-test.zip /tmp/zip-test /tmp/zip-test
+
+    set f [open /tmp/zip-test.zip rb]
+    set out [surftcl::chan open zip-test]
+    js {
+        const parts = [];
+        this.channel("zip-test").onData = (bytes) => { parts.push(...bytes); };
+        globalThis.zip = parts;
+    }
+    puts -nonewline $out [read $f]
+    close $out
+    close $f
+    js {globalThis.zip = new Uint8Array(globalThis.zip); 0}
+    file delete -force /tmp/zip-test /tmp/zip-test.zip
+}
+makeZip
+
+test zip-load-1.1 {returns where it is, and the files are there} -body {
+    set at [js {SurfTcl.loadZip(globalThis.zip, "zip-test")}]
+    set f [open $at/hello.txt]
+    list $at [read $f][close $f]
+} -cleanup {
+    zipfs unmount zip-test
+} -result {//zipfs:/zip-test {hello from a zip}}
+
+test zip-load-1.2 {takes what fetch gives you, and keeps its own copy} -body {
+    js {
+        const buffer = globalThis.zip.slice().buffer;
+        SurfTcl.loadZip(buffer, "zip-test");
+        new Uint8Array(buffer).fill(0);
+    }
+    set f [open //zipfs:/zip-test/hello.txt]
+    read $f
+} -cleanup {
+    close $f
+    zipfs unmount zip-test
+} -result {hello from a zip}
+
+test zip-load-1.3 {every interpreter can read it} -body {
+    js {
+        SurfTcl.loadZip(globalThis.zip, "zip-test");
+        const other = new SurfTcl.Interp();
+        const names = other.Eval("glob -tails -directory //zipfs:/zip-test *");
+        other.delete();
+        names
+    }
+} -cleanup {
+    zipfs unmount zip-test
+} -result hello.txt
+
+test zip-load-2.1 {something that isn't a zip is a Tcl error} -body {
+    js {
+        try { SurfTcl.loadZip(new Uint8Array(1000), "zip-test"); "loaded" }
+        catch (e) { [e instanceof SurfTcl.TclException, e.errorCode, e.errorMessage].join("; ") }
+    }
+} -match glob -result {true; TCL ZIPFS *; *}
+
+test zip-load-2.2 {a mount point can't be used twice} -body {
+    js {SurfTcl.loadZip(globalThis.zip, "zip-test")}
+    js {SurfTcl.loadZip(globalThis.zip, "zip-test")}
+} -cleanup {
+    zipfs unmount zip-test
+} -returnCodes error -match glob -result {*already mounted on //zipfs:/zip-test*}
+
+test zip-load-2.3 {a URL isn't a zip} -body {
+    js {SurfTcl.loadZip("app.zip", "zip-test")}
+} -returnCodes error -match glob -result {*expected an ArrayBuffer or Uint8Array*}

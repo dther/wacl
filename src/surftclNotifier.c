@@ -1,4 +1,5 @@
 #include <tcl.h>
+#include <limits.h>
 #include <poll.h>
 #include <string.h>
 #include <emscripten.h>
@@ -11,8 +12,8 @@
  * guest of it, not the other way round. So Tcl must never *block* waiting
  * for an event — there is no thread to wake it, and a blocking wait would
  * freeze the page. This notifier therefore refuses to block: its
- * waitForEvent returns immediately. Instead the browser calls into Tcl once a
- * frame (SurfTclMainLoop in surftclAppInit.c), and Tcl services whatever is
+ * waitForEvent returns immediately. Instead the page gives Tcl a turn once a
+ * frame (SurfTcl_TakeTurn in surftclAppInit.c), and Tcl services whatever is
  * ready without waiting for more.
  *
  * What this buys, beyond not freezing: `vwait`/blocking `Tcl_DoOneEvent`
@@ -48,6 +49,9 @@ typedef struct FileEvent {
 } FileEvent;
 
 static FileHandler *fileHandlers = NULL;
+
+/* Where SurfTcl_NextTimer wants its answer, while it's asking. */
+static int *nextTimerPtr = NULL;
 
 static void *SurfTclInitNotifier(void)            { return NULL; }
 static void  SurfTclFinalizeNotifier(void *cd)    { (void) cd; }
@@ -150,6 +154,17 @@ QueueReadyFiles(void)
 static int
 SurfTclWaitForEvent(const Tcl_Time *timePtr)
 {
+    if (nextTimerPtr != NULL) {
+        if (timePtr == NULL) {
+            *nextTimerPtr = -1;
+        } else if (timePtr->sec >= INT_MAX / 1000) {
+            *nextTimerPtr = INT_MAX;
+        } else {
+            /* Rounded up. Coming back too early would mean waiting again. */
+            *nextTimerPtr = (int) (timePtr->sec * 1000 + timePtr->usec / 1000 + 1);
+        }
+        return -1;
+    }
     if (QueueReadyFiles() == 0 && timePtr == NULL) {
         // DEFER(better errors) "would wait forever" is the default error,
 	// but the caller would benefit from receiving a more detailed error message
@@ -157,6 +172,21 @@ SurfTclWaitForEvent(const Tcl_Time *timePtr)
         return -1;
     }
     return 0;
+}
+
+/*
+ * How many milliseconds until Tcl's next timer, or -1 if it hasn't got one.
+ * The only way to find out is to offer to wait: Tcl says for how long.
+ */
+int
+SurfTcl_NextTimer(void)
+{
+    int ms = 0;
+
+    nextTimerPtr = &ms;
+    Tcl_DoOneEvent(TCL_TIMER_EVENTS);
+    nextTimerPtr = NULL;
+    return ms;
 }
 
 static void

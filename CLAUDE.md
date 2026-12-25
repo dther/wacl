@@ -46,19 +46,22 @@ A page makes interpreters, and grants each one the JS functions it may call:
 
 The class comments in `surftcl-bootstrap.mjs` are the API documentation.
 
-- **Interpreters share nothing** except stdio. There is no main interpreter,
-  and no global state in C. One made by Tcl's `interp create` can't reach JS
-  unless its parent lends it something with `interp alias`.
+- **Interpreters share nothing** except stdio and the file system. There is no
+  main interpreter, and no global state in C. One made by Tcl's `interp create`
+  can't reach JS unless its parent lends it something with `interp alias`.
 - **Tcl can give up a grant but never obtain one.** The intended shape of an app
   is bootstrap-then-seal: grant `eval`, load the packages that install JS, then
   revoke it before anything untrusted runs. `tcl/dom/` works like this.
 - **The browser owns the event loop.** The notifier never waits, so a `vwait`
   for something only the page could supply is an immediate error. Tcl gets a
-  turn once a frame, of about 5 ms. See `docs/event-loop.md`.
-- **stdin is a channel owned by the page** (`src/surftclChan.c`), because
-  Emscripten's own can't tell "nothing yet" from end-of-file. stdout and stderr
-  are Emscripten devices.
+  turn once a frame, of about 5 ms. A hidden tab has no frames, so there Tcl
+  gets one when its next timer is due. See `docs/event-loop.md`.
+- **stdin, stdout and stderr are channels owned by the page**, the same kind that
+  `surftcl::chan open` makes (`src/surftclChan.c`). Emscripten's devices can't
+  tell "nothing yet" from end-of-file.
 - **Tcl's library is a zip** inside the wasm, mounted with zipfs. So is `tcl/`.
+  A page gives Tcl files the same way, with `SurfTcl.loadZip`. Emscripten's `FS`
+  isn't exported, on purpose: its functions change between releases.
 
 ## Rules for the bridge
 

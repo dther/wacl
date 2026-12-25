@@ -32,20 +32,26 @@ SurfTclPanicProc(const char *format, ...)
 }
 
 /*
- * How long Tcl may go on starting events, each frame. There has to be a limit:
+ * How long Tcl may go on starting events, each turn. There has to be a limit:
  * a file is always ready, so a script with a fileevent on one never runs out.
  */
 #define TURN_MS 5
 
-static void
-SurfTclMainLoop(void)
+/*
+ * The browser runs the event loop, and this is Tcl's part in it. Returns how
+ * long until Tcl next has something to do, as SurfTcl_NextTimer does.
+ */
+int
+SurfTcl_TakeTurn(void)
 {
     double end = emscripten_get_now() + TURN_MS;
 
-    while (Tcl_DoOneEvent(TCL_DONT_WAIT|TCL_ALL_EVENTS)
-            && emscripten_get_now() < end) {
-        /* Another one. */
+    while (Tcl_DoOneEvent(TCL_DONT_WAIT|TCL_ALL_EVENTS)) {
+        if (emscripten_get_now() >= end) {
+            return 0;
+        }
     }
+    return SurfTcl_NextTimer();
 }
 
 EM_JS(void, ForgetInterp, (void *clientData, Tcl_Interp *interp), {
@@ -109,7 +115,5 @@ main(void)
             || TclZipfs_Mount(NULL, "/lib/surftcl.zip", "//zipfs:/lib/surftcl", NULL) != TCL_OK) {
         Tcl_Panic("failed to mount the embedded script libraries");
     }
-
-    emscripten_set_main_loop(SurfTclMainLoop, 0, 0);
     return 0;
 }

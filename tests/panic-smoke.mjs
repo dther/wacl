@@ -10,8 +10,8 @@
 import assert from 'node:assert/strict';
 import { TclPanic, default as SurfTcl } from '../build/surftcl-bootstrap.mjs';
 
-SurfTcl.stdout.sink = () => {};
-SurfTcl.stderr.sink = () => {};
+SurfTcl.stdout.onText = () => {};
+SurfTcl.stderr.onText = () => {};
 const reported = [];
 SurfTcl.onError = (context, error) => reported.push([context, error]);
 

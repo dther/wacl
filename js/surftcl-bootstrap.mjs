@@ -6,7 +6,7 @@
 //   import SurfTcl from "./surftcl-bootstrap.mjs";
 //
 //   const { Interp, BridgedJsFunction } = SurfTcl;
-//   SurfTcl.stdout.sink = (text) => console.log(text);
+//   SurfTcl.stdout.onText = (text) => console.log(text);
 //
 //   const interp = new Interp();
 //   interp.Eval("expr {6 * 7}");                          // "42"
@@ -77,6 +77,40 @@ function enterTcl(call) {
   }
   try { return call(); }
   catch (e) { throw fatal = e; }
+  finally { takeTurnWithin(SOON); }   // There may be something new to do.
+}
+
+// EVENT LOOP -----------------------------------------------------------------
+
+// The browser runs the event loop, and Tcl gets a turn once a frame. But a tab
+// that nobody can see draws no frames, and `after 1000` can't wait for someone
+// to look. So there is always a timeout as well, for whenever Tcl next has
+// something to do. While there are frames, they get there first.
+//
+// Browsers slow down the timeouts of a hidden tab, and Tcl's along with them.
+const SOON = 100;  // ms. Longer than a frame, so that a busy Tcl still gets one turn in each.
+
+let timeout, due = Infinity;
+
+function takeTurnWithin(ms) {
+  const at = performance.now() + ms;
+  if (at >= due) return;
+  clearTimeout(timeout);
+  timeout = setTimeout(takeTurn, ms);
+  due = at;
+}
+
+function takeTurn() {
+  if (fatal) return;
+  const wait = enterTcl(() => Module._SurfTcl_TakeTurn());
+  clearTimeout(timeout);
+  due = Infinity;
+  if (wait >= 0) takeTurnWithin(Math.max(wait, SOON));
+}
+
+function takeTurnEachFrame() {
+  takeTurn();
+  globalThis.requestAnimationFrame?.(takeTurnEachFrame);
 }
 
 // STRINGS --------------------------------------------------------------------
@@ -176,12 +210,29 @@ function newTclList(strings) {
   return list;
 }
 
+function returnOptions(interpPtr, code, ...keys) {
+  const options = Module._Tcl_GetReturnOptions(interpPtr, code);
+  const values = keys.map((key) => withTclObj(key, (keyObj) => {
+    const value = Module._SurfTcl_GetDictValue(options, keyObj);
+    return value === 0 ? "" : tclObjToString(value);
+  }));
+  Module._SurfTcl_ReleaseObj(options);
+  return values;
+}
+
+function exceptionFrom(interpPtr, code, script) {
+  const message = tclObjToString(Module._Tcl_GetObjResult(interpPtr))
+    || `command returned bad code: ${code}`;
+  const [errorCode, errorInfo] = returnOptions(interpPtr, code, "-errorcode", "-errorinfo");
+  return new TclException(errorCode || "NONE", message, errorInfo, { cause: script });
+}
+
 // INTERPRETERS ---------------------------------------------------------------
 
 export class Interp {
   /* A Tcl interpreter. Make as many as you like: they share the standard
-   * channels, and nothing else. JS functions and channels belong to the
-   * interpreter they were given to or opened by.
+   * channels and the file system, and nothing else. JS functions and channels
+   * belong to the interpreter they were given to or opened by.
    *
    * An interpreter lives until .delete() is called; dropping the last JS
    * reference to it doesn't free it, since Tcl may have events scheduled.
@@ -204,7 +255,7 @@ export class Interp {
     for (const bridged of JsonFunctions) bridged.grant(this);
     const code = enterTcl(() => Module._SurfTcl_AppInit(this._ptr));
     if (code !== TclResult.CODES.ok) {
-      const e = this._exception(code);
+      const e = exceptionFrom(this._ptr, code);
       this.delete();
       throw e;
     }
@@ -226,15 +277,13 @@ export class Interp {
         enterTcl(() => Module._SurfTcl_EvalObj(ptr, obj)));
       // There's nothing left to [return] from, so what counts is its -code.
       if (code === TclResult.CODES.return) {
-        code = Number(this._returnOptions(code, "-code")[0]);
+        code = Number(returnOptions(ptr, code, "-code")[0]);
       }
-      if (code !== TclResult.CODES.ok) throw this._exception(code, script);
+      if (code !== TclResult.CODES.ok) throw exceptionFrom(ptr, code, script);
       return tclObjToString(Module._Tcl_GetObjResult(ptr));
     } finally {
       Interp._depth--;
       if (!fatal) Module._Tcl_Release(ptr);
-      stdout.flush();
-      stderr.flush();
     }
   }
 
@@ -259,23 +308,6 @@ export class Interp {
     const found = BridgeChannel._openedBy(this).find((channel) => channel.name === name);
     if (!found) throw new Error('no such channel: ' + name);
     return found;
-  }
-
-  _returnOptions(code, ...keys) {
-    const options = Module._Tcl_GetReturnOptions(this._ptr, code);
-    const values = keys.map((key) => withTclObj(key, (keyObj) => {
-      const value = Module._SurfTcl_GetDictValue(options, keyObj);
-      return value === 0 ? "" : tclObjToString(value);
-    }));
-    Module._SurfTcl_ReleaseObj(options);
-    return values;
-  }
-
-  _exception(code, script) {
-    const message = tclObjToString(Module._Tcl_GetObjResult(this._ptr))
-      || `command returned bad code: ${code}`;
-    const [errorCode, errorInfo] = this._returnOptions(code, "-errorcode", "-errorinfo");
-    return new TclException(errorCode || "NONE", message, errorInfo, { cause: script });
   }
 
   // For the commands in src/, which return the code to Tcl.
@@ -501,14 +533,18 @@ export class BridgeChannel {
    *
    *   const channel = interp.channel("events");
    *   channel.onData = (bytes) => ...;      // Uint8Array, Tcl -> JS
+   *   channel.onText = (text) => ...;       // the same, decoded as UTF-8
    *   channel.write("payload");             // string (UTF-8) or Uint8Array
    *   channel.close();                      // Tcl reader sees EOF after draining
    *
    * close() ends the JS->Tcl direction only; Tcl-side writes still deliver
-   * to onData until the Tcl side closes the channel. A channel is inert until
-   * the page uses it: Tcl-side writes are dropped, and there is only ever
-   * something to read if the page chose to write it. So unlike JS functions,
-   * channels need no grant.
+   * to onData and onText until the Tcl side closes the channel. A channel is
+   * inert until the page uses it: Tcl-side writes are dropped, and there is
+   * only ever something to read if the page chose to write it. So unlike JS
+   * functions, channels need no grant.
+   *
+   * SurfTcl.stdin, .stdout and .stderr are channels too. They don't belong to
+   * any one interpreter, and only go the one way.
    */
   static _live = new Map();  // SurfTcl_BridgeChan pointer -> BridgeChannel
 
@@ -519,7 +555,9 @@ export class BridgeChannel {
   }
 
   onData = null;
+  onText = null;
   _writable = true;
+  _decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
   constructor(name, ptr, interp = null) {
     this.name = name;
@@ -548,16 +586,25 @@ export class BridgeChannel {
   }
 
   _checkWritable() {
-    if (!this._writable) throw new Error('channel closed: ' + this.name);
+    if (!this._writable) throw new Error('channel not open for writing: ' + this.name);
   }
 
   // Called from Tcl's output proc, which has no use for a JS error: a failing
-  // callback goes to the failure surface instead.
+  // callback goes to the failure surface instead. Should that fail as well, the
+  // console is all that's left, since nothing may be thrown through C.
   _deliver(bytes) {
-    try { this.onData?.(bytes); }
-    catch (e) {
+    try {
+      this.onData?.(bytes);
+      // Tcl may have stopped halfway through a character.
+      const text = this.onText && this._decoder.decode(bytes, { stream: true });
+      if (text) this.onText(text);
+    } catch (e) {
       if (fatal) throw e;
-      SurfTcl.onError('chan ' + this.name, e);
+      try { SurfTcl.onError('chan ' + this.name, e); }
+      catch (e) {
+        if (fatal) throw e;
+        console.error(e);
+      }
     }
   }
 
@@ -567,69 +614,21 @@ export class BridgeChannel {
   }
 }
 
-// STDIO ----------------------------------------------------------------------
-
-// Tcl's stdin is a BridgeChannel: SurfTcl.stdin.write(text), and .close() for
-// end-of-file. stdout and stderr are Emscripten devices, which hand over one
-// byte at a time; a page receives text by setting `SurfTcl.stdout.sink`.
+// Tcl's stdin is a BridgeChannel and never reads fd 0, but a script could still
+// open /dev/stdin. Left to itself, Emscripten would answer with a prompt().
 //
-// DEFER(improved channels) Folding these into BridgeChannels
-// as channels that can be reconfigured/freshly instantiated whenever they're needed
-// would provide a unified API for dealing with text streams. That's a big deal for
-// Tcl, the Everything is a String language.
-class OutputStream {
-  _bytes = [];
-  _decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+// DEFER(friendlier stdin) possible improvement: put a basic compatibility shim here?
+// C code compiled under Emscripten still *expects* fd 0 to be stdin,
+// because Emscripten misreports its system as GNU/Linux for compatibility
+// with tooling that expects a real POSIX environment.
+// I don't like that it does that, but the ecosystem is how it is.
+// Rolling our own channel to replace stdin adds friction.
+// A sensible compromise might be adding a shim and signposting it.
+// ... *That being said,* the Emscripten stdio callbacks are already awkward to work with
+// and as far as my reading comprehension takes me, partially undocumented.
 
-  constructor(name) {
-    this.sink = (text) => console.log(`SurfTcl ${name}: ${text}`);
-  }
-
-  // Tcl has already done whatever buffering the channel was configured for, so
-  // every byte that gets here is meant to be seen. Lines go to the sink as they
-  // complete; an unfinished one goes when Eval returns, or failing that (in an
-  // event handler) as soon as Tcl gives the browser its turn.
-  _put(byte) {
-    if (byte === null) return this.flush();
-    if (this._bytes.length === 0) queueMicrotask(() => this.flush());
-    this._bytes.push(byte);
-    if (byte === 10 /* \n */) this.flush();
-  }
-
-  flush() {
-    const text = this._decoder.decode(new Uint8Array(this._bytes), { stream: true });
-    this._bytes.length = 0;
-    if (text !== "") this.sink(text);
-  }
-}
-
-const stdout = new OutputStream("stdout");
-const stderr = new OutputStream("stderr");
-
-// FS.init must be wired in preRun so /dev/stdout and /dev/stderr are
-// devices backed by callbacks before main() runs and Tcl opens them. The
-// fd-0 device is a stub reporting immediate EOF — Tcl's stdin is the
-// BridgeChannel and never reads fd 0; anything else that does (a script
-// closing stdin makes Tcl lazily re-acquire the device) gets a truthful
-// end-of-stream instead of a hang.
-Module['preRun'] = function () {
-  Module.FS.init(
-    // DEFER(friendlier stdin) possible improvement: put a basic compatibility shim here?
-    // C code compiled under Emscripten still *expects* fd 0 to be stdin,
-    // because Emscripten misreports its system as GNU/Linux for compatibility
-    // with tooling that expects a real POSIX environment.
-    // I don't like that it does that, but the ecosystem is how it is.
-    // Rolling our own channel to replace stdin adds friction.
-    // A sensible compromise might be adding a shim and signposting it.
-    // ... *That being said,* the Emscripten stdio callbacks are already awkward to work with
-    // and as far as my reading comprehension takes me, partially undocumented.
-
-    // I need to get this in the hands of developers who aren't me...
-    () => null,
-    (byte) => stdout._put(byte),
-    (byte) => stderr._put(byte)
-  );
-};
+// I need to get this in the hands of developers who aren't me...
+Module.stdin = () => null;
 
 // JSON PARSING ---------------------------------------------------------------
 //
@@ -681,14 +680,46 @@ const SurfTcl = {
   Module,
   Interp, BridgedJsFunction, BridgeChannel,
   TclResult, TclException, TclPanic,
-  stdin: null, stdout, stderr,
+  stdin: null, stdout: null, stderr: null,  // BridgeChannels, once Tcl is running
+
+  loadZip(data, mountPoint) {
+    /* Mounts a zip file where every interpreter can read it, and returns the
+     * path that it's at. This is how to give Tcl files:
+     *
+     *   const zip = await fetch("app.zip");
+     *   const app = SurfTcl.loadZip(await zip.arrayBuffer(), "app");
+     *   interp.Eval(`source ${app}/main.tcl`);      // app is "//zipfs:/app"
+     *
+     * data is an ArrayBuffer or a Uint8Array, and Tcl keeps its own copy. Tcl
+     * won't take one over 64MB. `zipfs unmount` undoes this.
+     */
+    const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : data;
+    if (!(bytes instanceof Uint8Array)) {
+      throw new TypeError("loadZip: expected an ArrayBuffer or Uint8Array");
+    }
+    const copy = enterTcl(() => Module._Tcl_AttemptAlloc(bytes.length));
+    if (copy === 0) throw new Error(`loadZip: not enough memory for ${bytes.length} bytes`);
+    Module.HEAPU8.set(bytes, copy);
+    const interp = enterTcl(() => Module._Tcl_CreateInterp());  // for the result
+    try {
+      const code = withTclObj(mountPoint, (obj) => enterTcl(() =>
+        Module._TclZipfs_MountBuffer(interp, copy, bytes.length, Module._SurfTcl_GetObjRep(obj), 1)));
+      if (code !== TclResult.CODES.ok) throw exceptionFrom(interp, code);
+      return tclObjToString(Module._Tcl_GetObjResult(interp));
+    } finally {
+      if (!fatal) {
+        Module._Tcl_Free(copy);
+        Module._Tcl_DeleteInterp(interp);
+      }
+    }
+  },
 
   // Failure surface. The floor is honesty, not an implicit white lie.
   //
-  // The default onError handler fires three channels: stderr (visible
-  // in the terminal if wired, console.error otherwise), the JS console
-  // (implicit via stderr's fallback), and an alert() that names a
-  // contact point. If the page set `surftcl.supportURL`, the alert tells
+  // The default onError handler tells two audiences: whoever reads
+  // stderr (the terminal if it's wired up, the JS console otherwise),
+  // and the user, through an alert() that names a contact point. If
+  // the page set `surftcl.supportURL`, the alert tells
   // the user where to report. If not, the alert confesses that the
   // developer didn't name one — which is the truthful state of the
   // world, and the kind of pressure that gets supportURL set.
@@ -706,7 +737,9 @@ const SurfTcl = {
 
   onError(context, error) {
     var msg = "[" + context + "] " + ((error && error.message) || String(error));
-    stderr.sink("surftcl error: " + msg + "\n");
+    var text = "surftcl error: " + msg + "\n";
+    try { this.stderr.onText(text); }
+    catch { console.error(text); }  // not wired up, or it's what went wrong
     if (typeof alert === "function") {
       if (this.supportURL) {
         alert("A fatal surftcl error has occurred.\n\n" +
@@ -732,10 +765,31 @@ const SurfTcl = {
   __JsStringTclObj: JsStringTclObj,
 };
 
+// Where stdout and stderr go until the page says otherwise. The console can only
+// show whole lines, and Tcl writes [puts stderr] as two pieces.
+function consoleWriter(name) {
+  let line = "";
+  const flush = () => {
+    if (line !== "") console.log(`SurfTcl ${name}: ${line}`);
+    line = "";
+  };
+  return (text) => {
+    if (line === "") queueMicrotask(flush);
+    line += text;
+    if (line.endsWith("\n")) flush();
+  };
+}
+
 // Before createSurfTcl runs, so that even a panic in main() can be reported.
 Module.SurfTcl = SurfTcl;
 await createSurfTcl(Module);
-SurfTcl.stdin = new BridgeChannel("stdin", Module._SurfTcl_InstallStdin());
+["stdin", "stdout", "stderr"].forEach((name, fd) => {
+  const channel = SurfTcl[name] = new BridgeChannel(name, Module._SurfTcl_OpenStdChan(fd));
+  if (name === "stdin") return;
+  channel._writable = false;
+  channel.onText = consoleWriter(name);
+});
+takeTurnEachFrame();
 
 // See SURFTCL_VERSION in `src/surftcl.h`. Single source of truth.
 export const VERSION = Module.UTF8ToString(Module._SurfTcl_GetVersion());

@@ -43,7 +43,7 @@ Put the four files that `make` leaves in `build/` (`surftcl-bootstrap.mjs`,
 <script type="module">
   import SurfTcl from "./surftcl-bootstrap.mjs";
 
-  SurfTcl.stdout.sink = (text) => document.body.append(text);
+  SurfTcl.stdout.onText = (text) => document.body.append(text);
 
   const interp = new SurfTcl.Interp();
   interp.Eval("puts [clock format [clock seconds]]");
@@ -61,7 +61,11 @@ Put the four files that `make` leaves in `build/` (`surftcl-bootstrap.mjs`,
 
 - The Tcl 9.1 language and its standard library, in as many separate
   interpreters as you like.
-- The event loop. `after 5000 {puts "hello"}` does what you'd expect.
+- The event loop. `after 5000 {puts "hello"}` does what you'd expect, even in a
+  tab that's in the background.
+- Giving Tcl files, as a zip: `SurfTcl.loadZip(bytes, "app")` puts them under
+  `//zipfs:/app`. Tcl's own `open` works too, on files that last until the page is
+  closed.
 - Calling JS from Tcl and Tcl from JS, nested up to 100 deep.
 - `surftcl::dom` for driving the page, `surftcl::json` for reading JSON, and
   `surftcl::chan` for passing bytes between the page and a Tcl channel.

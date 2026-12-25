@@ -2,8 +2,8 @@
 
 Status: **the browser owns and pumps the loop.** Tcl runs as a
 cooperative guest of the JS event loop: a custom notifier that never
-blocks, plus `emscripten_set_main_loop` driving
-`Tcl_DoOneEvent(TCL_DONT_WAIT)`. That is the whole current mechanism.
+blocks, and a turn for Tcl once a frame, or on a timeout when there are
+no frames. That is the whole current mechanism.
 
 The Asyncify tier that used to be documented here — the
 `::surftcl::js::yield` primitive, `interp.EvalAsync`, the JS-driven
@@ -14,7 +14,7 @@ so we resume cleanly rather than re-derive.
 
 ## Current mechanics (what's in the tree)
 
-Two files:
+Three files:
 
 - **`src/surftclNotifier.c`** — installs, via `Tcl_SetNotifier` at the
   top of `main` (no Tcl-source patch), a notifier that refuses to
@@ -25,22 +25,34 @@ Two files:
   the platform notifier. What it does look after is anything with a file
   descriptor, by asking `poll()` whenever Tcl looks for work. As on a
   desktop, an ordinary file is always ready.
-- **`src/surftclAppInit.c`** — `main` installs the notifier, then registers
-  `SurfTclMainLoop` with `emscripten_set_main_loop(loop, 0, 0)`: the
-  browser calls it on every requestAnimationFrame tick, and it runs
+- **`src/surftclAppInit.c`** — `SurfTcl_TakeTurn` runs
   `Tcl_DoOneEvent(TCL_DONT_WAIT|TCL_ALL_EVENTS)` until there is nothing
   left to do, or for 5 ms, whichever is sooner. The limit is there because
   a `fileevent` on an ordinary file means the queue is never empty. It
   can't interrupt an event: one slow handler still holds up the page. All
-  interpreters share this one queue.
+  interpreters share this one queue. It returns how long until Tcl's next
+  timer, which the notifier learns by offering to wait: Tcl answers with
+  how long for.
+- **`js/surftcl-bootstrap.mjs`** — `takeTurn` calls that on every
+  requestAnimationFrame tick, and sets a timeout for the time it returned.
+  Anything else that enters Tcl from JS (an `Eval`, a channel write) asks
+  for a turn within 100 ms, since it may have scheduled something. While
+  there are frames they always come first, and the timeouts never fire.
+  Emscripten's own main loop has only one or the other.
 
 What this gives, concretely:
 
-- `after 1000 {puts hi}` fires on time with no page-side pump call —
-  the rAF loop services it.
+- `after 1000 {puts hi}` fires on time with no page-side pump call.
+- **Timers carry on in a hidden tab**, which draws no frames. They are as
+  punctual as the browser lets a page's timeouts be. That's within about a
+  second at first. Once a tab has been hidden for five minutes, Chrome runs
+  a timer that keeps rescheduling itself about once a minute, and that
+  holds back Tcl's other timers too, because they share the one timeout. A
+  lone `after` is still within a second. When Tcl is waiting for nothing,
+  it doesn't wake the page at all.
 - A `fileevent readable` on a reflected channel fires once the
-  readable event is posted and the queue is pumped (by the rAF loop, or
-  synchronously by Tcl's own `update`).
+  readable event is posted and the queue is pumped (by Tcl's next turn,
+  or synchronously by its own `update`).
 - JS↔Tcl re-entrancy is synchronous and unrestricted, up to 100 levels
   deep; the pump dispatches handlers via Tcl's own machinery.
 - **Blocking waits fail fast and honestly.** `vwait` on a JS-gated
@@ -118,13 +130,13 @@ they're just strings. (The first cut was a scripted reflected channel
 plus `chan postevent`; it moved to C on the chan-rework pass, which
 also made the byte path pointer+length clean.)
 
-**stdin is one of these now.** The Emscripten fd devices are
-never-blocking, and their only "no data" signal used to read as EOF —
-so on the same pass stdin became a surftcl channel installed via
-`Tcl_SetStdChannel` before anything acquires fd 0. `chan eof stdin` is
-honest and `fileevent readable stdin` fires like any other channel
-event. stdout/stderr stay on `FS.init` devices: write-only streams
-don't suffer the conflation.
+**stdin, stdout and stderr are these too**, installed via
+`Tcl_SetStdChannel` before Tcl acquires any of its own. The Emscripten fd
+devices are never-blocking, and their only "no data" signal reads as EOF;
+as a surftcl channel, `chan eof stdin` is honest and `fileevent readable
+stdin` fires like any other channel event. For output, the devices hand
+over one byte at a time, and JS had to work out where the characters and
+the lines were. A channel hands over whatever Tcl flushed.
 
 ## The Asyncify era — built, proven, removed (retrospective)
 
@@ -136,7 +148,7 @@ What existed at the peak (all deleted from the tree now):
   (`ccall {async:true}`); sync `Eval` kept alongside for re-entrant
   paths.
 - `SurfTcl_ServiceEvents` — the explicit JS-driven pump (superseded by
-  `emscripten_set_main_loop`).
+  `emscripten_set_main_loop`, and that by `SurfTcl_TakeTurn`).
 - The pure-Tcl `update` wrapper (`rename update; proc update {…}
   {OLD::update; js::yield}`) as the "let the substrate breathe" idiom.
 - A dedicated node harness (`tests/run-async.mjs`) that drove all of it,

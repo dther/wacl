@@ -1,8 +1,8 @@
 # stdio honesty — tcltest suite.
 #
-# stdin is a surftcl channel (installed by SurfTcl_InstallStdin
-# before anything could acquire the Emscripten fd-0 device), so the same
-# contract as any surftcl channel applies: empty-but-open is blocked,
+# The standard channels are surftcl channels (made by SurfTcl_OpenStdChan
+# before Tcl could acquire Emscripten's devices), so the same contract as
+# any surftcl channel applies. For stdin: empty-but-open is blocked,
 # never EOF; close() from the page means EOF only after the queue drains;
 # and readable fileevents are delivered through the queued-notify path.
 #
@@ -31,8 +31,7 @@ test stdio-stdin-1.3 {read on empty-but-open stdin returns nothing, still not eo
 } -result {{} 0}
 
 test stdio-stdin-2.1 {fileevent readable on stdin fires when the loop is pumped} -body {
-    # The fd-0 device could never do this: its watch requests landed in
-    # the notifier's no-op file-handler stubs. As a surftcl channel,
+    # Emscripten's fd-0 device could never do this. As a surftcl channel,
     # stdin delivers readability through the queued-event path, and
     # `update` pumps it.
     set ::stdinGot ""
@@ -45,28 +44,81 @@ test stdio-stdin-2.1 {fileevent readable on stdin fires when the loop is pumped}
     unset -nocomplain ::stdinGot
 } -result wake
 
-# ----- stdout -----
-# Runs a script with the sink swapped out, and returns what arrived by the
-# time Eval was done.
-proc stdoutOf {script} {
-    set ::stdoutScript $script
+# ----- stdout and stderr -----
+# Runs a script with the channel's handler swapped out, and returns what had
+# arrived by the time Eval was done, with | between one delivery and the next.
+proc outputOf {channel script} {
+    set ::outputArgs [list $channel $script]
     js {
-        const sink = SurfTcl.stdout.sink;
-        let got = "";
-        SurfTcl.stdout.sink = (text) => { got += text };
-        try { this.Eval(this.Eval("set ::stdoutScript")) }
-        finally { SurfTcl.stdout.sink = sink }
-        got
+        const channel = SurfTcl[this.Eval("lindex $::outputArgs 0")];
+        const { onText } = channel;
+        const got = [];
+        channel.onText = (text) => { got.push(text) };
+        try { this.Eval(this.Eval("lindex $::outputArgs 1")) }
+        finally { channel.onText = onText }
+        got.join("|")
     }
 }
 
 test stdio-stdout-1.1 {a flushed partial line doesn't wait for a newline} -body {
-    stdoutOf {puts -nonewline "prompt> "; flush stdout}
+    outputOf stdout {puts -nonewline "prompt> "; flush stdout}
 } -result {prompt> }
 
-test stdio-stdout-1.2 {text outside ASCII survives the byte-at-a-time device} -body {
-    stdoutOf {puts -nonewline "caf\u00e9 \U1F600"; flush stdout}
+test stdio-stdout-1.2 {text outside ASCII survives} -body {
+    outputOf stdout {puts -nonewline "caf\u00e9 \U1F600"; flush stdout}
 } -result "caf\u00e9 \U1F600"
+
+test stdio-stdout-1.3 {a character split between two flushes is put back together} -body {
+    outputOf stdout {
+        fconfigure stdout -translation binary
+        puts -nonewline "caf\xC3"; flush stdout
+        puts -nonewline "\xA9!"; flush stdout
+        fconfigure stdout -translation auto -encoding utf-8
+    }
+} -result "caf|\u00e9!"
+
+test stdio-stdout-1.4 {each line is delivered as it's written, however long} -body {
+    set got [outputOf stdout {
+        puts one
+        puts [string repeat x 100000]
+        puts two
+    }]
+    list [string range $got 0 5] [string length [string map {| {} "\n" {}} $got]] \
+        [string range $got end-4 end]
+} -result [list "one\n|x" 100006 "|two\n"]
+
+test stdio-stdout-1.5 {output is only for reading} -body {
+    js {SurfTcl.stdout.write("nope")}
+} -returnCodes error -match glob -result {*channel not open for writing: stdout*}
+
+test stdio-stdout-1.6 {closing stdout in one interpreter leaves the others' open} -body {
+    js {
+        const other = new SurfTcl.Interp();
+        other.Eval("close stdout");
+        other.delete();
+    }
+    outputOf stdout {puts -nonewline here; flush stdout}
+} -result here
+
+test stdio-stderr-1.1 {stderr isn't buffered} -body {
+    outputOf stderr {puts -nonewline stderr a; puts -nonewline stderr b}
+} -result a|b
+
+test stdio-stderr-1.2 {a handler that throws, and an onError that does, can't hurt Tcl} -body {
+    js {
+        const { onError, stderr } = SurfTcl;
+        const { onText } = stderr;
+        const { error } = console;
+        const seen = [];
+        const fail = (message) => () => { seen.push(message); throw new Error(message) };
+        stderr.onText = fail("onText");
+        SurfTcl.onError = fail("onError");
+        console.error = (e) => seen.push("console: " + e.message);
+        try { seen.push(this.Eval("puts -nonewline stderr oops; expr {6 * 7}")) }
+        finally { stderr.onText = onText; SurfTcl.onError = onError; console.error = error }
+        seen.join(", ")
+    }
+} -result {onText, onError, console: onError, 42}
 
 test stdio-stdin-3.1 {close drains queued bytes first} -body {
     # A short non-blocking read reports blocked and stops at the available
@@ -87,4 +139,4 @@ test stdio-stdin-3.3 {closed and drained stdin stays EOF} -body {
 test stdio-stdin-3.4 {writing after close raises through the bridge} -body {
     catch {js {SurfTcl.stdin.write("nope")}} msg
     set msg
-} -match glob -result {*channel closed: stdin*}
+} -match glob -result {*channel not open for writing: stdin*}

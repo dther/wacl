@@ -4,7 +4,9 @@
  *
  * Tcl side:   surftcl::chan open NAME   -> a normal binary Tcl channel
  *             surftcl::chan names
- * JS side:    interp.channel(NAME)      -> a BridgeChannel { onData, write, close }
+ * JS side:    interp.channel(NAME)      -> a BridgeChannel { onData, onText, write, close }
+ *
+ * stdin, stdout and stderr are BridgeChans as well, shared by every interpreter.
  *
  * "Bridge" conveys it's owned by SurfTcl and shared across both JS and Tcl,
  * "Chan" conveys it's the Tcl C API's concept of a channel.
@@ -14,7 +16,7 @@
  * handed to the page synchronously from the output proc. Readability is
  * delivered by queueing a Tcl event (Tcl_QueueEvent -> Tcl_NotifyChannel),
  * never by notifying synchronously from the JS write path: dispatch stays
- * on the event-loop pump (the rAF tick, or Tcl's own `update`), mirroring
+ * on the event loop (Tcl's next turn, or its own `update`), mirroring
  * how reflected-channel postevents behave.
  *
  * Names belong to the interpreter that opened the channel, and only JS keeps
@@ -265,14 +267,12 @@ ValidChanName(const char *name)
 }
 
 static SurfTcl_BridgeChan *
-CreateChan(const char *name, int mask)
+CreateChan(const char *chanName, int mask)
 {
     SurfTcl_BridgeChan *rec;
-    char chanName[CHAN_NAME_MAX + 16];
 
     rec = (SurfTcl_BridgeChan *) Tcl_Alloc(sizeof(SurfTcl_BridgeChan));
     memset(rec, 0, sizeof(SurfTcl_BridgeChan));
-    snprintf(chanName, sizeof(chanName), "surftcl_%s", name);
     rec->chan = Tcl_CreateChannel(&bridgeChanType, chanName, rec, mask);
     return rec;
 }
@@ -282,6 +282,7 @@ ChanOpenCmd(void *clientData, Tcl_Interp *interp,
             int objc, Tcl_Obj *const objv[])
 {
     const char *name;
+    char chanName[CHAN_NAME_MAX + 16];
     SurfTcl_BridgeChan *rec;
 
     (void) clientData;
@@ -303,7 +304,8 @@ ChanOpenCmd(void *clientData, Tcl_Interp *interp,
         Tcl_SetErrorCode(interp, "SURFTCL", "CHAN", "EXISTS", (char *) NULL);
         return TCL_ERROR;
     }
-    rec = CreateChan(name, TCL_READABLE | TCL_WRITABLE);
+    snprintf(chanName, sizeof(chanName), "surftcl_%s", name);
+    rec = CreateChan(chanName, TCL_READABLE | TCL_WRITABLE);
     ChanOpened(interp, objv[1], rec);
     Tcl_RegisterChannel(interp, rec->chan);
     Tcl_SetChannelOption(interp, rec->chan, "-translation", "binary");
@@ -340,26 +342,35 @@ SurfTcl_ChanInit(Tcl_Interp *interp)
 /* -------------------------------------------- JS-facing entry points */
 
 /*
- * Make a BridgeChan Tcl's stdin, and hand it to JS. Tcl acquires the standard
- * channels lazily, so doing this before the first interpreter exists is all
- * it takes to stop it from opening Emscripten's fd-0 device, which can't tell
- * "nothing yet" from end-of-file and never wakes a fileevent.
+ * Make a BridgeChan one of Tcl's standard channels, and hand it to JS. Tcl
+ * acquires these lazily, so doing it before the first interpreter exists is
+ * all it takes to keep it away from Emscripten's devices. Those take output a
+ * byte at a time, and can't tell "no input yet" from end-of-file.
  *
- * Text options mirror a terminal stdin; the core underneath stays
- * byte-oriented. If a script closes stdin, Tcl falls back to re-acquiring the
- * fd-0 device, which reports end-of-file.
+ * The options are the ones Tcl would have set, except that stdin can't block.
+ * Once every interpreter has closed one it doesn't come back: as on a desktop,
+ * Tcl gives its place to the next channel opened.
  */
 SurfTcl_BridgeChan *
-SurfTcl_InstallStdin(void)
+SurfTcl_OpenStdChan(int fd)
 {
-    SurfTcl_BridgeChan *rec = CreateChan("stdin", TCL_READABLE);
+    static const struct {
+        int type, mask;
+        const char *name, *buffering, *profile, *blocking;
+    } standard[] = {
+        { TCL_STDIN,  TCL_READABLE, "stdin",  "line", "strict",  "0" },
+        { TCL_STDOUT, TCL_WRITABLE, "stdout", "line", "strict",  "1" },
+        { TCL_STDERR, TCL_WRITABLE, "stderr", "none", "replace", "1" },
+    };
+    SurfTcl_BridgeChan *rec = CreateChan(standard[fd].name, standard[fd].mask);
 
-    Tcl_SetStdChannel(rec->chan, TCL_STDIN);
+    Tcl_SetStdChannel(rec->chan, standard[fd].type);
     Tcl_RegisterChannel(NULL, rec->chan);
     Tcl_SetChannelOption(NULL, rec->chan, "-translation", "auto");
     Tcl_SetChannelOption(NULL, rec->chan, "-encoding", "utf-8");
-    Tcl_SetChannelOption(NULL, rec->chan, "-buffering", "line");
-    Tcl_SetChannelOption(NULL, rec->chan, "-blocking", "0");
+    Tcl_SetChannelOption(NULL, rec->chan, "-profile", standard[fd].profile);
+    Tcl_SetChannelOption(NULL, rec->chan, "-buffering", standard[fd].buffering);
+    Tcl_SetChannelOption(NULL, rec->chan, "-blocking", standard[fd].blocking);
     return rec;
 }
 

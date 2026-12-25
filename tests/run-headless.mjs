@@ -18,22 +18,17 @@ if (!fs.existsSync(bootstrap)) {
 const { default: SurfTcl } = await import(pathToFileURL(bootstrap));
 const { GrantEval } = await import(new URL('surftcl-eval.mjs', pathToFileURL(bootstrap)));
 
-SurfTcl.stdout.sink = (t) => process.stdout.write(t);
-SurfTcl.stderr.sink = (t) => process.stderr.write(t);
+SurfTcl.stdout.onText = (t) => process.stdout.write(t);
+SurfTcl.stderr.onText = (t) => process.stderr.write(t);
 
 const interp = new SurfTcl.Interp();
 GrantEval(interp);
 
-const FS = SurfTcl.Module.FS;
-FS.mkdirTree('/tests');
-for (const name of fs.readdirSync(here)) {
-  if (/\.(test|tcl)$/.test(name)) {
-    FS.writeFile('/tests/' + name, fs.readFileSync(path.join(here, name)));
-  }
-}
+const zip = fs.readFileSync(path.join(path.dirname(bootstrap), 'tests.zip'));
+const tests = SurfTcl.loadZip(zip, 'tests');
 
 try {
-  interp.Eval('source /tests/all.tcl');
+  interp.Eval(`source ${tests}/all.tcl`);
 } catch (e) {
   console.error('\nharness error: ' + (e.errorInfo || e.message || e));
   process.exit(2);

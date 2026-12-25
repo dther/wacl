@@ -248,10 +248,10 @@ Promise.all([
     },
   });
 
-  // Every interpreter on the page shares these. A sink receives text as Tcl
-  // writes it, with the newlines left in.
-  SurfTcl.stdout.sink = (text) => term.write(text);
-  SurfTcl.stderr.sink = (text) => term.writeErr(text);
+  // Every interpreter on the page shares these. Text arrives as Tcl flushes it,
+  // with the newlines left in.
+  SurfTcl.stdout.onText = (text) => term.write(text);
+  SurfTcl.stderr.onText = (text) => term.writeErr(text);
 
   // The page decides which JS functions an interpreter can call; by default
   // that's only the ones behind surftcl::json. `eval` is the obvious

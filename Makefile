@@ -35,7 +35,7 @@ LDFLAGS_SURFTCL = $(OPTIMIZE) \
     -s MODULARIZE -s EXPORT_ES6 -s EXPORT_NAME=createSurfTcl \
     -s FORCE_FILESYSTEM=1 \
     -s ALLOW_MEMORY_GROWTH=1 \
-    -s EXPORTED_RUNTIME_METHODS=FS,HEAPU8,UTF8ToString \
+    -s EXPORTED_RUNTIME_METHODS=HEAPU8,UTF8ToString \
     -s EXPORTED_FUNCTIONS=$(subst $(space),$(comma),$(strip $(EXPORTS)))
 
 EMBED = --embed-file $(TCLZIP)@/lib/tcl.zip \
@@ -47,7 +47,8 @@ EXPORTS = _main \
     _SurfTcl_InitJsStringObj _SurfTcl_GetObjRep _SurfTcl_GetObjLength \
     _SurfTcl_ReleaseObj _SurfTcl_GetDictValue \
     _SurfTcl_AppInit _SurfTcl_EvalObj _SurfTcl_GetVersion _SurfTcl_Panic \
-    _SurfTcl_InstallStdin _SurfTcl_ChanAppend _SurfTcl_ChanEnd \
+    _SurfTcl_OpenStdChan _SurfTcl_ChanAppend _SurfTcl_ChanEnd \
+    _SurfTcl_TakeTurn _TclZipfs_MountBuffer _Tcl_AttemptAlloc _Tcl_Free \
     _Tcl_CreateInterp _Tcl_DeleteInterp _Tcl_Preserve _Tcl_Release \
     _Tcl_GetObjResult _Tcl_SetObjResult _Tcl_SetObjErrorCode _Tcl_GetReturnOptions \
     _Tcl_NewListObj _Tcl_ListObjAppendElement
@@ -63,7 +64,7 @@ PACKAGES = $(patsubst tcl/%/pkgIndex.tcl,build/surftcl-%.zip,$(wildcard tcl/*/pk
 .PHONY: all test test-suites test-main-loop test-panic test-upstream packages surftcl-demo clean distclean fullclean
 .DELETE_ON_ERROR:
 
-all: $(DIST)
+all: $(DIST) build/tests.zip
 
 # ---- Tcl itself, from an unmodified source tree ----
 
@@ -111,6 +112,12 @@ build/surftcl.zip: $(shell find tcl -type f)
 	rm -f $@
 	cd tcl && zip -rq $(CURDIR)/$@ .
 
+# For the runners, under node and in the browser, to load as a page would.
+build/tests.zip: tests/all.tcl $(wildcard tests/*.test)
+	@mkdir -p $(@D)
+	rm -f $@
+	zip -jq $@ $^
+
 build/surftcl.mjs: $(OBJS) $(LIBTCL) $(TCLZIP) build/surftcl.zip Makefile
 	emcc $(LDFLAGS_SURFTCL) $(EMBED) $(OBJS) $(LIBTCL) -o $@
 
@@ -157,16 +164,17 @@ build/upstream/surftcl.mjs: $(DIST) tests/upstream/testInit.c tests/upstream/ws.
 	cp build/surftcl-bootstrap.mjs $(@D)/
 	cp tests/upstream/ws.js $(@D)/node_modules/
 	cp -R $(TCL)/tests $(@D)/
+	rm -f $(@D)/tests.zip
+	cd $(@D)/tests && zip -rq ../tests.zip .
 	emcc $(CFLAGS_SURFTCL) $(LDFLAGS_SURFTCL) $(EMBED) $(OBJS) \
 	    tests/upstream/testInit.c $(addprefix $(TCL)/unix/,$(UPSTREAM_OBJS)) \
 	    $(LIBTCL) $(TCL)/unix/libtclstub.a -o $@
 
 # The site keeps this tree's layout, so the pages' relative URLs work as-is.
 surftcl-demo: all
-	mkdir -p $(DEMOREPO)/build $(DEMOREPO)/tests
+	mkdir -p $(DEMOREPO)/build
 	cp -R demo $(DEMOREPO)/
-	cp $(DIST) $(DEMOREPO)/build/
-	cp tests/all.tcl tests/*.test $(DEMOREPO)/tests/
+	cp $(DIST) build/tests.zip $(DEMOREPO)/build/
 	cp demo/redirect.html $(DEMOREPO)/index.html
 
 clean:

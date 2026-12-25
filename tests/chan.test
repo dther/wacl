@@ -99,7 +99,7 @@ test chan-close-2.1 {a JS write to a Tcl-closed channel throws JS-side} -setup {
     }
 } -cleanup {
     js {delete globalThis.__a; "ok"}
-} -match glob -result {threw: channel closed:*}
+} -match glob -result {threw: channel not open for writing:*}
 
 # ----- attach errors -----
 test chan-attach-1.1 {attach to an unknown name throws JS-side} -body {
@@ -295,4 +295,4 @@ test chan-interp-1.2 {deleting an interpreter closes its channels} -body {
         try { channel.write("nope"); "no-throw" }
         catch (e) { e.message }
     }
-} -result {channel closed: doomed}
+} -result {channel not open for writing: doomed}

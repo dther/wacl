@@ -34,23 +34,17 @@ else await runAll(...process.argv.slice(2));
 
 async function runOne(file) {
   const { default: SurfTcl } = await import(path.join(build, 'surftcl-bootstrap.mjs'));
-  SurfTcl.stdout.sink = SurfTcl.stderr.sink = (text) => fs.writeSync(1, text);
+  SurfTcl.stdout.onText = SurfTcl.stderr.onText = (text) => fs.writeSync(1, text);
 
-  const { FS } = SurfTcl.Module;
-  const copy = (from, to) => {
-    FS.mkdirTree(to);
-    for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
-      const [source, target] = [path.join(from, entry.name), `${to}/${entry.name}`];
-      if (entry.isDirectory()) copy(source, target);
-      else FS.writeFile(target, fs.readFileSync(source));
-    }
-  };
-  copy(testDir, '/tcltests');
-  FS.mkdirTree('/work');
+  // Some of the tests write next to themselves, so they need real files.
+  const zip = SurfTcl.loadZip(fs.readFileSync(path.join(build, 'tests.zip')), 'tcltests');
 
   // Without [exec], tests that would start a process are skipped, not failed.
   const interp = new SurfTcl.Interp();
   interp.Eval(`
+    file copy ${zip} /tcltests
+    zipfs unmount ${zip}
+    file mkdir /work
     rename exec {}
     set argv0 tcltest
     set argv {}

@@ -473,8 +473,8 @@ Promise.all([
   import("../../build/surftcl-bootstrap.mjs"),
   import("../../build/surftcl-eval.mjs"),
 ]).then(([{ default: SurfTcl, VERSION }, { GrantEval }]) => {
-  SurfTcl.stdout.sink = (t) => appendOut(t);
-  SurfTcl.stderr.sink = (t) => appendOut(t, "err");
+  SurfTcl.stdout.onText = (t) => appendOut(t);
+  SurfTcl.stderr.onText = (t) => appendOut(t, "err");
 
   const interp = new SurfTcl.Interp();
 
@@ -512,7 +512,7 @@ Promise.all([
 
   // Eval is synchronous: a long-running script holds the tab until it
   // returns. The cooperative idiom for staged work is `after`-scheduled
-  // events, which the browser-driven main loop fires between frames.
+  // events, which fire once Tcl gets its next turn.
   function runEditor() {
     const src = editorEl.value;
     const echo = src.split("\n").map(l => "$ " + l).join("\n");
