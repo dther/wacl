@@ -24,12 +24,11 @@ Two files:
   `after` timers live on Tcl's own timer queue — both drained by
   `Tcl_DoOneEvent` regardless of the platform notifier. The notifier's
   only real job is to stop trying to wait.
-- **`src/surftclAppInit.c`** — `main` installs the panic proc and the
-  notifier, claims stdin as a surftcl channel, mounts the library zip,
-  runs `Tcl_Init` + `SurfTcl_Init`, then registers
+- **`src/surftclAppInit.c`** — `main` installs the notifier, then registers
   `SurfTclMainLoop` with `emscripten_set_main_loop(loop, 0, 0)`: the
   browser calls it on every requestAnimationFrame tick, and it runs one
-  `Tcl_DoOneEvent(TCL_DONT_WAIT|TCL_ALL_EVENTS)`. (TODO recorded in the
+  `Tcl_DoOneEvent(TCL_DONT_WAIT|TCL_ALL_EVENTS)`. All interpreters share
+  this one queue. (TODO recorded in the
   code: flush the whole ready queue per tick instead of one event — if
   Tcl events ever visibly lag the browser, the one-event-per-frame
   cadence is the first suspect.)
@@ -41,9 +40,8 @@ What this gives, concretely:
 - A `fileevent readable` on a reflected channel fires once the
   readable event is posted and the queue is pumped (by the rAF loop, or
   synchronously by Tcl's own `update`).
-- JS↔Tcl re-entrancy is synchronous and unrestricted (see the no-fence
-  section in CLAUDE.md); the pump dispatches handlers via Tcl's own
-  machinery.
+- JS↔Tcl re-entrancy is synchronous and unrestricted, up to 100 levels
+  deep; the pump dispatches handlers via Tcl's own machinery.
 - **Blocking waits fail fast and honestly.** `vwait` on a JS-gated
   event raises `TCL EVENT NO_SOURCES` ("would wait forever")
   immediately instead of hanging the tab. That is the correct answer on
@@ -76,7 +74,7 @@ loop. At some point this gets wrapped in something Promise-shaped on the
 JS side ("run this, resolve with the result"), but not before real
 developers have tried SurfTcl — the API doesn't get locked in early.
 
-## What the Tcl source actually says (verified against 9.0.3)
+## What the Tcl source actually says
 
 Reading `tcl/unix/tclSelectNotfy.c` + `generic/tclNotify.c` directly:
 
@@ -87,12 +85,12 @@ Reading `tcl/unix/tclSelectNotfy.c` + `generic/tclNotify.c` directly:
   notifier uses `pthread_kill` to wake the notifier thread" was wrong.)
 - **`pthread_kill` is only on the async-signal path.**
   `TclAsyncNotifier` uses it to *re-route an OS signal* to the notifier
-  thread for Tcl's async/trap machinery. `TCL_THREADS=0` is needed for
-  a **link-time** reason: with threads on, that signal path references
-  `pthread_kill`, which our non-`-pthread` Emscripten build doesn't
-  provide, so the link fails. Not a runtime wakeup dependency. A
-  self-pipe-fallback TIP is still worth filing upstream for "threads
-  but no signals" targets.
+  thread for Tcl's async/trap machinery. wasm has no signals, so that
+  code never runs, but it does have to link. Older Emscriptens had no
+  `pthread_kill` outside of a `-pthread` build, which is why SurfTcl used
+  to set `TCL_THREADS=0`. By 7.0.5 there is a stub, and Tcl 9.1 no longer
+  compiles with `TCL_THREADS=0`, so the build leaves threads on and Tcl
+  unpatched. Nothing starts one: creating a thread fails.
 - **The notifier is fully overridable without patching Tcl.**
   `Tcl_SetNotifier(Tcl_NotifierProcs *)` swaps all eight procs. The
   generic event-service layer above it — `Tcl_DoOneEvent(flags)`,
@@ -106,7 +104,7 @@ Wire **just the channels** and let the bytestream be the abstraction
 everything else rides on. Application event channels are in-memory byte
 buffers exposed as `surftcl::chan` channels — a C channel type
 (`src/surftclChan.c`), **no Emscripten pipes**: JS appends bytes
-(`Runtime.chan.attach(NAME).write(...)`), the C side queues the
+(`interp.channel(NAME).write(...)`), the C side queues the
 readable notification (`Tcl_QueueEvent` → `Tcl_NotifyChannel`), and the
 next pump fires the `fileevent`. DOM events, fetch responses, WebSocket
 frames, gamepad polls — all can dispatch into Tcl as bytes on a
@@ -121,7 +119,7 @@ so on the same pass stdin became a surftcl channel installed via
 `Tcl_SetStdChannel` before anything acquires fd 0. `chan eof stdin` is
 honest and `fileevent readable stdin` fires like any other channel
 event. stdout/stderr stay on `FS.init` devices: write-only streams
-don't suffer the conflation. See the Stdio section of CLAUDE.md.
+don't suffer the conflation.
 
 ## The Asyncify era — built, proven, removed (retrospective)
 
@@ -187,7 +185,7 @@ Verified against `tclExecute.c` during the spike; mechanism-independent:
   in use") on exactly that. The guard is a single flag, not a wall:
   refuse to suspend while another evaluation is already suspended
   ("defer with `after`").
-- **JS-entry `SurfTcl_Eval` forces `TCL_EVAL_GLOBAL`** so a re-entrant
+- **JS-entry `SurfTcl_EvalObj` forces `TCL_EVAL_GLOBAL`** so a re-entrant
   eval during a suspension doesn't inherit the parked proc's locals.
   This survives in `src/surftcl.c` today — it's correct regardless
   (a JS-initiated evaluation is a fresh top-level call), and it's
