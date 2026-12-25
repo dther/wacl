@@ -107,6 +107,10 @@ test bridge-error-4.2 {runaway recursion through a trace, without JS, is one too
     rename forever {}
 } -result {1 {too many nested evaluations (infinite loop?)} {TCL LIMIT STACK}}
 
+test bridge-error-4.3 {a regexp too deep for the browser's stack is one too} -body {
+    list [catch {regexp {(x{200}){200}$y} x} msg] $msg
+} -match glob -result {1 {*compile regular expression pattern*}}
+
 # ----- strings: any length, any character -----
 js {
     const interps = [this];
