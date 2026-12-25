@@ -14,7 +14,7 @@
 #
 # This suite runs identically headless and in the browser — the channel
 # needs no DOM. The `js` helper needs the host-granted `eval` to reach
-# Runtime.chan; the channel itself needs no grant.
+# interp.channel(); the channel itself needs no grant.
 
 package require tcltest
 package require surftcl::chan
@@ -47,21 +47,19 @@ test chan-open-1.3 {channel comes configured non-blocking, unbuffered} -body {
 
 test chan-open-1.4 {the JS side sees the name too} -body {
     set ch [surftcl::chan open c4]
-    js {String(this.chan.names().indexOf("c4") >= 0)}
+    js {String(this.channelNames().indexOf("c4") >= 0)}
 } -cleanup {
     close $ch
 } -result true
 
-test chan-names-1.1 {names lists every open channel, stdin included} -body {
-    # stdin appears because it IS a surftcl channel — the C side installs
-    # it at boot (SurfTcl_InstallStdChannel).
+test chan-names-1.1 {names lists the channels this interpreter opened} -body {
     set a [surftcl::chan open n1]
     set b [surftcl::chan open n2]
     lsort [surftcl::chan names]
 } -cleanup {
     close $a
     close $b
-} -result {n1 n2 stdin}
+} -result {n1 n2}
 
 test chan-open-2.1 {double open throws SURFTCL CHAN EXISTS} -setup {
     set ch [surftcl::chan open dup]
@@ -87,12 +85,12 @@ test chan-close-1.1 {close drops the name from the Tcl registry} -body {
 test chan-close-1.2 {close drops the name from the JS registry} -body {
     set ch [surftcl::chan open x2]
     close $ch
-    js {String(this.chan.names().indexOf("x2") >= 0)}
+    js {String(this.channelNames().indexOf("x2") >= 0)}
 } -result false
 
 test chan-close-2.1 {a JS write to a Tcl-closed channel throws JS-side} -setup {
     set ch [surftcl::chan open x3]
-    js {globalThis.__a = this.chan.attach("x3"); "ok"}
+    js {globalThis.__a = this.channel("x3"); "ok"}
 } -body {
     close $ch
     js {
@@ -106,7 +104,7 @@ test chan-close-2.1 {a JS write to a Tcl-closed channel throws JS-side} -setup {
 # ----- attach errors -----
 test chan-attach-1.1 {attach to an unknown name throws JS-side} -body {
     js {
-        try { this.chan.attach("nope"); "no-throw" }
+        try { this.channel("nope"); "no-throw" }
         catch (e) { "threw: " + e.message }
     }
 } -match glob -result {threw: *no such channel: nope}
@@ -114,7 +112,7 @@ test chan-attach-1.1 {attach to an unknown name throws JS-side} -body {
 # ----- JS -> Tcl: js write, tcl read -----
 test chan-j2t-1.1 {a JS write is drained by a Tcl read} -setup {
     set ch [surftcl::chan open d1]
-    js {globalThis.__a = this.chan.attach("d1"); "ok"}
+    js {globalThis.__a = this.channel("d1"); "ok"}
 } -body {
     js {__a.write("hello"); "ok"}
     chan read $ch 5
@@ -133,7 +131,7 @@ test chan-j2t-1.2 {an empty channel reads as the empty string} -setup {
 
 test chan-j2t-1.3 {a partial read leaves the remainder buffered} -setup {
     set ch [surftcl::chan open d3]
-    js {globalThis.__a = this.chan.attach("d3"); "ok"}
+    js {globalThis.__a = this.channel("d3"); "ok"}
 } -body {
     js {__a.write("abcdef"); "ok"}
     set first  [chan read $ch 2]
@@ -146,7 +144,7 @@ test chan-j2t-1.3 {a partial read leaves the remainder buffered} -setup {
 
 test chan-j2t-2.1 {bytes 1..255 round-trip with full fidelity} -setup {
     set ch [surftcl::chan open d4]
-    js {globalThis.__a = this.chan.attach("d4"); "ok"}
+    js {globalThis.__a = this.channel("d4"); "ok"}
 } -body {
     js {var arr = []; for (var i = 1; i < 256; i++) arr.push(i);
         __a.write(new Uint8Array(arr)); "ok"}
@@ -162,7 +160,7 @@ test chan-j2t-2.1 {bytes 1..255 round-trip with full fidelity} -setup {
 
 test chan-j2t-2.2 {NUL crosses the boundary intact — the channel is byte-clean} -setup {
     set ch [surftcl::chan open d5]
-    js {globalThis.__a = this.chan.attach("d5"); "ok"}
+    js {globalThis.__a = this.channel("d5"); "ok"}
 } -body {
     # Bytes cross as pointer+length, so NUL is just another byte. The old
     # string bridge truncated [65,0,66] to "A" here; this pins the
@@ -178,7 +176,7 @@ test chan-j2t-2.2 {NUL crosses the boundary intact — the channel is byte-clean
 
 test chan-j2t-3.1 {a JS close means EOF only after the queue drains} -setup {
     set ch [surftcl::chan open d6]
-    js {globalThis.__a = this.chan.attach("d6"); "ok"}
+    js {globalThis.__a = this.channel("d6"); "ok"}
 } -body {
     js {__a.write("tail"); __a.close(); "ok"}
     set data [read $ch 4]
@@ -193,7 +191,7 @@ test chan-j2t-3.1 {a JS close means EOF only after the queue drains} -setup {
 # ----- Tcl -> JS: tcl write, js onData -----
 test chan-t2j-1.1 {a Tcl write reaches the JS onData callback} -setup {
     set ch [surftcl::chan open w1]
-    js {globalThis.__a = this.chan.attach("w1");
+    js {globalThis.__a = this.channel("w1");
         globalThis.__got = null;
         __a.onData = function (b) {
             globalThis.__got = Array.prototype.join.call(b, ",");
@@ -210,7 +208,7 @@ test chan-t2j-1.1 {a Tcl write reaches the JS onData callback} -setup {
 
 test chan-t2j-2.1 {high bytes survive the Tcl->JS direction too} -setup {
     set ch [surftcl::chan open w2]
-    js {globalThis.__a = this.chan.attach("w2");
+    js {globalThis.__a = this.channel("w2");
         globalThis.__sum = 0;
         __a.onData = function (b) {
             for (var i = 0; i < b.length; i++) globalThis.__sum += b[i];
@@ -231,7 +229,7 @@ test chan-t2j-2.1 {high bytes survive the Tcl->JS direction too} -setup {
 # ----- readable fileevent delivery, pumped by `update` -----
 test chan-fileevent-1.1 {JS-fed bytes dispatch a readable fileevent when the loop is pumped} -setup {
     set ch [surftcl::chan open f1]
-    js {globalThis.__a = this.chan.attach("f1"); "ok"}
+    js {globalThis.__a = this.channel("f1"); "ok"}
 } -body {
     # The real delivery path, end to end: the C core queues the readable
     # notification when JS writes (Tcl_QueueEvent -> Tcl_NotifyChannel),
@@ -249,3 +247,52 @@ test chan-fileevent-1.1 {JS-fed bytes dispatch a readable fileevent when the loo
     close $ch
     js {delete globalThis.__a; "ok"}
 } -result ping
+
+test chan-fileevent-1.2 {closing a channel drops the event it had queued} -setup {
+    set ch [surftcl::chan open f2]
+} -body {
+    set ::got ""
+    fileevent $ch readable {append ::got [read $ch]}
+    js {this.channel("f2").write("ping")}
+    close $ch
+    update
+    set ::got
+} -result {}
+
+test chan-fileevent-1.3 {a handler may close its own channel} -setup {
+    set ch [surftcl::chan open f3]
+} -body {
+    set ::got ""
+    fileevent $ch readable {append ::got [read $ch]; close $ch}
+    js {this.channel("f3").write("ping")}
+    update
+    list $::got [surftcl::chan names]
+} -result {ping {}}
+
+# ----- channels belong to an interpreter -----
+test chan-interp-1.1 {two interpreters can use the same name} -setup {
+    set ch [surftcl::chan open shared]
+} -body {
+    js {
+        const other = new Interp();
+        other.Eval("set ch [surftcl::chan open shared]");
+        other.channel("shared").write("theirs");
+        this.channel("shared").write("ours");
+        const theirs = other.Eval("read $ch");
+        other.delete();
+        theirs + " " + this.Eval("read $ch");
+    }
+} -cleanup {
+    close $ch
+} -result {theirs ours}
+
+test chan-interp-1.2 {deleting an interpreter closes its channels} -body {
+    js {
+        const other = new Interp();
+        other.Eval("surftcl::chan open doomed");
+        const channel = other.channel("doomed");
+        other.delete();
+        try { channel.write("nope"); "no-throw" }
+        catch (e) { e.message }
+    }
+} -result {channel closed: doomed}

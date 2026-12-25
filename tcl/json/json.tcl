@@ -29,9 +29,8 @@
 # reverse direction, escape via `::surftcl::js::call eval {JSON.stringify(...)}`
 # until we have a proper Tcl-side JSON builder.
 
-# TODO(dther) The JS for this is included in surftcl-bootstrap.mjs.
-# I'd like it all to be over there since JSON is useful enough to always
-# include, but I haven't figured out an interface to run init scripts.
+# The JS for this is part of surftcl-bootstrap.mjs, and granted to every
+# interpreter: JSON comes free with the browser.
 
 if {[info commands ::surftcl::js::names] eq ""} {
     error "surftcl::json requires the surftcl JS bridge"

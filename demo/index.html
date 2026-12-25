@@ -226,66 +226,65 @@ function SurfTclTerminal({ mount, prompt = "% ", onLine = () => {} }) {
   };
 }
 
-// Boot: wire the terminal to the Tcl interpreter once the wasm is ready.
-import("../build/surftcl-bootstrap.mjs").then((surftcl) => { 
-  let interp = surftcl.default;
-    const term = SurfTclTerminal({
-      mount: document.getElementById("term"),
-      prompt: "% ",
+// Boot: wire the terminal to a Tcl interpreter once the wasm is ready.
+Promise.all([
+  import("../build/surftcl-bootstrap.mjs"),
+  import("../build/surftcl-eval.mjs"),
+]).then(([{ default: SurfTcl, VERSION }, { GrantEval }]) => {
+  const interp = new SurfTcl.Interp();
 
-      onLine: (line) => {
-        if (line === "") return;
-	try {
-          let result = interp.Eval(line)
-          if (result !== "") term.write(result + "\n");
-        } catch (e) {
-          term.writeErr((e.errorInfo || String(e)) + "\n");
-        };
-      },
-    });
+  const term = SurfTclTerminal({
+    mount: document.getElementById("term"),
+    prompt: "% ",
 
-    // The interp's stdout/stderr now go through FS.init. Sinks receive the
-    // byte stream Tcl emits, line-buffered to text, with newlines preserved.
-    interp.stdout.sink = (text) => term.write(text);
-    interp.stderr.sink = (text) => term.writeErr(text);
+    onLine: (line) => {
+      if (line === "") return;
+      try {
+        const result = interp.Eval(line);
+        if (result !== "") term.write(result + "\n");
+      } catch (e) {
+        term.writeErr((e.errorInfo || String(e)) + "\n");
+      }
+    },
+  });
 
-    // For testing convenience.
-    window.__interp = interp;
-    window.__surftcl = surftcl;
+  // Every interpreter on the page shares these. A sink receives text as Tcl
+  // writes it, with the newlines left in.
+  SurfTcl.stdout.sink = (text) => term.write(text);
+  SurfTcl.stderr.sink = (text) => term.writeErr(text);
 
-    // Grant a couple of JS functions to the inner Tcl interp. The host
-    // decides what the inner interp can reach into; nothing JS-side is
-    // visible by default. `eval` here is the obvious foot-gun and the
-    // intended use of the registry — the bootstrap-then-seal pattern is
-    // to grant it, run a Tcl-side init that wires up everything domain
-    // specific, then `interp.js.revoke("eval")` before user input lands.
-    //   ::surftcl::js::call alert {hello world}
-    //   ::surftcl::js::call eval  {Math.PI}
-    //   ::surftcl::js::names
-    interp.js.register("alert", function (args) {
-      window.alert(args.join(" "));
-    });
-    interp.GrantEval();
+  // The page decides which JS functions an interpreter can call; by default
+  // that's only the ones behind surftcl::json. `eval` is the obvious
+  // foot-gun. The way to use it is bootstrap-then-seal: grant it, run the Tcl
+  // that wires up everything domain specific, then RevokeEval(interp) before
+  // any user input lands.
+  //   ::surftcl::js::call alert {hello world}
+  //   ::surftcl::js::call eval  {Math.PI}
+  //   ::surftcl::js::names
+  new SurfTcl.BridgedJsFunction("alert", (interp, ...words) => {
+    window.alert(words.join(" "));
+  }, { interps: [interp] });
+  GrantEval(interp);
 
-    term.write("surftcl " + surftcl.VERSION +
-               " — Tcl " + interp.Eval("info patchlevel") + "\n");
-    term.write("type tcl. enter submits, shift+enter for a newline.\n");
-    term.write("JS bridge: ::surftcl::js::call NAME ARGLIST; granted: " +
-               interp.Eval("::surftcl::js::names") + "\n");
+  term.write("surftcl " + VERSION +
+             " — Tcl " + interp.Eval("info patchlevel") + "\n");
+  term.write("type tcl. enter submits, shift+enter for a newline.\n");
+  term.write("JS bridge: ::surftcl::js::call NAME ?ARG ...?; granted: " +
+             interp.functionNames().join(" ") + "\n");
+  term.write("packages: surftcl::json, surftcl::dom " +
+             "(package require <name>; then ::surftcl::js::revoke eval); " +
+             "surftcl::chan is built in\n\n");
 
-    term.write("packages: surftcl::json, surftcl::dom " +
-               "(package require <name>; then ::surftcl::js::revoke eval); " +
-               "surftcl::chan is built in\n\n");
+  term.focus();
 
-    term.focus();
-
-    // Things to try from the JS console — there is no global handle; this
-    // page assigns `__interp` (the Runtime) and `__surftcl` (the module):
-    //   __interp.Eval("expr {2+2}")
-    //   __interp.stdin.write("hello\n"); __interp.Eval("gets stdin")
-    //   __interp.js.register("ping", a => "pong:" + a.join(","))
-    //   __interp.Eval("::surftcl::js::call ping one two three")
-    //   __interp.supportURL = "https://example.com/report"  // try an error
+  // Things to try from the JS console. SurfTcl makes no globals of its own;
+  // these two are this page's doing.
+  //   interp.Eval("expr {2+2}")
+  //   SurfTcl.stdin.write("hello\n"); interp.Eval("gets stdin")
+  //   new SurfTcl.BridgedJsFunction("ping", (interp, ...a) => "pong:" + a, { interps: [interp] })
+  //   interp.Eval("::surftcl::js::call ping one two three")
+  //   const other = new SurfTcl.Interp(); other.Eval("info vars")
+  Object.assign(window, { SurfTcl, interp });
 });
 </script>
 

@@ -15,14 +15,16 @@ if (!fs.existsSync(bootstrap)) {
   process.exit(2);
 }
 
-const surftcl = await import(pathToFileURL(bootstrap));
-const interp = surftcl.default;
+const { default: SurfTcl } = await import(pathToFileURL(bootstrap));
+const { GrantEval } = await import(new URL('surftcl-eval.mjs', pathToFileURL(bootstrap)));
 
-interp.stdout.sink = (t) => process.stdout.write(t);
-interp.stderr.sink = (t) => process.stderr.write(t);
-interp.GrantEval();
+SurfTcl.stdout.sink = (t) => process.stdout.write(t);
+SurfTcl.stderr.sink = (t) => process.stderr.write(t);
 
-const FS = interp.Module.FS;
+const interp = new SurfTcl.Interp();
+GrantEval(interp);
+
+const FS = SurfTcl.Module.FS;
 FS.mkdirTree('/tests');
 for (const name of fs.readdirSync(here)) {
   if (/\.(test|tcl)$/.test(name)) {

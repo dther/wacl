@@ -458,29 +458,35 @@ surftcl::dom each ".card" {
 
   { name: "seal the bridge", script:
 `# Revoke the host-granted eval — the bootstrap-then-seal pattern.
-# Packages already loaded keep working, but no new bridged package
-# can install its shims. Only the page's JS could re-grant, so
-# within this page's lifetime the seal is final: refresh to reset.
+# Packages already loaded keep working, but Tcl can no longer run JS
+# of its own choosing. Only the page could grant that again, so within
+# this page's lifetime the seal is final: refresh to reset.
+catch {::surftcl::js::call eval {6 * 7}} before
 ::surftcl::js::revoke eval
-if {[catch {package require surftcl::json} err]} {
-    puts "package require surftcl::json -> $err"
-}
-puts "still granted: [::surftcl::js::names]"` }
+catch {::surftcl::js::call eval {6 * 7}} after
+puts "eval before -> $before"
+puts "eval after  -> $after"
+puts "the DOM still works -> [surftcl::dom prop h1 textContent]"` }
 ];
 
-import("../../build/surftcl-bootstrap.mjs").then((surftcl) => {
-  const interp = surftcl.default;
+Promise.all([
+  import("../../build/surftcl-bootstrap.mjs"),
+  import("../../build/surftcl-eval.mjs"),
+]).then(([{ default: SurfTcl, VERSION }, { GrantEval }]) => {
+  SurfTcl.stdout.sink = (t) => appendOut(t);
+  SurfTcl.stderr.sink = (t) => appendOut(t, "err");
 
-  interp.stdout.sink = (t) => appendOut(t);
-  interp.stderr.sink = (t) => appendOut(t, "err");
+  const interp = new SurfTcl.Interp();
 
   // The playground is a development surface. We grant `eval` so that
   // surftcl::dom can install itself, and leave it granted so users can
   // poke from the editor. A real app would `::surftcl::js::revoke eval` after the
   // requires it cares about — the "seal the bridge" example does exactly
   // that, live.
-  interp.js.register("alert", function (args) { window.alert(args.join(" ")); });
-  interp.GrantEval();
+  new SurfTcl.BridgedJsFunction("alert", (interp, ...words) => {
+    window.alert(words.join(" "));
+  }, { interps: [interp] });
+  GrantEval(interp);
 
   interp.Eval("package require surftcl::dom");
 
@@ -500,7 +506,7 @@ import("../../build/surftcl-bootstrap.mjs").then((surftcl) => {
   // Seed the editor.
   editorEl.value = examples[0].script;
 
-  appendOut("ready · surftcl " + surftcl.VERSION +
+  appendOut("ready · surftcl " + VERSION +
             " · Tcl " + interp.Eval("info patchlevel") + "\n", "echo");
   loadingEl.classList.add("gone");
 
@@ -527,8 +533,7 @@ import("../../build/surftcl-bootstrap.mjs").then((surftcl) => {
     }
   });
 
-  window.__interp = interp;
-  window.__surftcl = surftcl;
+  Object.assign(window, { SurfTcl, interp });
 }).catch((e) => {
   loadingEl.textContent = "surftcl failed to load — see the browser console";
   console.error(e);

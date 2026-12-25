@@ -10,10 +10,9 @@
  * guest of it, not the other way round. So Tcl must never *block* waiting
  * for an event — there is no thread to wake it, and a blocking wait would
  * freeze the page. This notifier therefore refuses to block: its
- * waitForEvent returns immediately. The JS side drives event servicing
- * explicitly by calling SurfTcl_ServiceEvents (which pumps Tcl_DoOneEvent in
- * non-blocking mode) whenever it gets a turn — a channel got bytes, a
- * timer is due, a DOM event fired.
+ * waitForEvent returns immediately. Instead the browser calls into Tcl once a
+ * frame (SurfTclMainLoop in surftclAppInit.c), and Tcl services whatever is
+ * ready without waiting for more.
  *
  * What this buys, beyond not freezing: `vwait`/blocking `Tcl_DoOneEvent`
  * fail *fast* and *honestly*. With nothing to block on, DoOneEvent returns
@@ -23,7 +22,7 @@
  * JS loop (which this very call is blocking) could ever produce. Bind a
  * fileevent / after callback instead.
  *
- * The notifier is deliberately almost all stubs. Reflected channels post
+ * The notifier is deliberately almost all stubs. Channels post
  * their readability onto Tcl's generic event queue (Tcl_QueueEvent via
  * `chan postevent` / Tcl_NotifyChannel), and `after` timers live on Tcl's
  * own timer queue — both of which Tcl_DoOneEvent drains on its own,

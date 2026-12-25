@@ -1,13 +1,13 @@
 # stdio honesty — tcltest suite.
 #
-# stdin is a surftcl channel (installed by SurfTcl_InstallStdChannel
+# stdin is a surftcl channel (installed by SurfTcl_InstallStdin
 # before anything could acquire the Emscripten fd-0 device), so the same
 # contract as any surftcl channel applies: empty-but-open is blocked,
 # never EOF; close() from the page means EOF only after the queue drains;
 # and readable fileevents are delivered through the queued-notify path.
 #
 # Runs identically headless and in the browser; needs the host-granted
-# `eval` to reach the Runtime facade (this.stdin). Order matters: the
+# `eval` to reach its JS end (SurfTcl.stdin). Order matters: the
 # close() tests are last because closing the page side of stdin is
 # permanent for the session — there is no reopen, only a page reload.
 
@@ -17,7 +17,7 @@ namespace import ::tcltest::*
 proc js {code} { ::surftcl::js::call eval $code }
 
 test stdio-stdin-1.1 {queued data reads back} -body {
-    js {this.stdin.write("hello line\n")}
+    js {SurfTcl.stdin.write("hello line\n")}
     gets stdin
 } -result {hello line}
 
@@ -37,7 +37,7 @@ test stdio-stdin-2.1 {fileevent readable on stdin fires when the loop is pumped}
     # `update` pumps it.
     set ::stdinGot ""
     fileevent stdin readable {append ::stdinGot [gets stdin]}
-    js {this.stdin.write("wake\n")}
+    js {SurfTcl.stdin.write("wake\n")}
     update
     fileevent stdin readable {}
     set ::stdinGot
@@ -45,11 +45,34 @@ test stdio-stdin-2.1 {fileevent readable on stdin fires when the loop is pumped}
     unset -nocomplain ::stdinGot
 } -result wake
 
+# ----- stdout -----
+# Runs a script with the sink swapped out, and returns what arrived by the
+# time Eval was done.
+proc stdoutOf {script} {
+    set ::stdoutScript $script
+    js {
+        const sink = SurfTcl.stdout.sink;
+        let got = "";
+        SurfTcl.stdout.sink = (text) => { got += text };
+        try { this.Eval(this.Eval("set ::stdoutScript")) }
+        finally { SurfTcl.stdout.sink = sink }
+        got
+    }
+}
+
+test stdio-stdout-1.1 {a flushed partial line doesn't wait for a newline} -body {
+    stdoutOf {puts -nonewline "prompt> "; flush stdout}
+} -result {prompt> }
+
+test stdio-stdout-1.2 {text outside ASCII survives the byte-at-a-time device} -body {
+    stdoutOf {puts -nonewline "caf\u00e9 \U1F600"; flush stdout}
+} -result "caf\u00e9 \U1F600"
+
 test stdio-stdin-3.1 {close drains queued bytes first} -body {
     # A short non-blocking read reports blocked and stops at the available
     # bytes; EOF is observed by the NEXT read. Standard Tcl channel
     # semantics — pinned here so nobody "fixes" it into lying early.
-    js {this.stdin.write("last words"); this.stdin.close()}
+    js {SurfTcl.stdin.write("last words"); SurfTcl.stdin.close()}
     list [read stdin 32] [eof stdin]
 } -result {{last words} 0}
 
@@ -62,6 +85,6 @@ test stdio-stdin-3.3 {closed and drained stdin stays EOF} -body {
 } -result {-1 1}
 
 test stdio-stdin-3.4 {writing after close raises through the bridge} -body {
-    catch {js {this.stdin.write("nope")}} msg
+    catch {js {SurfTcl.stdin.write("nope")}} msg
     set msg
 } -match glob -result {*channel closed: stdin*}

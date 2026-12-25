@@ -6,19 +6,13 @@
 #include "surftcl.h"
 
 /*
- * The main interpreter,
- * initialized at startup and returned by SurfTcl_GetMainInterp
- */
-static Tcl_Interp* mainInterp = NULL;
-
-/*
  * Panic handler. Control must never return to Tcl_Panic — it would fall
  * through to __builtin_trap and the page would see an opaque wasm abort
  * ("Aborted()") with the message lost. Instead the EM_ASM throw unwinds
  * straight through the wasm frames into JS, carrying the message as a
- * TclPanic (or a plain Error if the module class isn't wired yet). The
- * abandoned wasm stack means the runtime is dead afterwards: a panic is
- * unrecoverable by design, and reloading the page is the recovery path.
+ * TclPanic. The abandoned wasm stack means the runtime is dead afterwards: a
+ * panic is unrecoverable by design, and reloading the page is the recovery
+ * path.
  *
  * The message buffer is static because a panic may be an allocator failing.
  */
@@ -33,29 +27,12 @@ SurfTclPanicProc(const char *format, ...)
     va_end(args);
 
     EM_ASM({
-        var msg = UTF8ToString($0);
-        var panic = new (Module.TclPanic ?? Error)(msg);
-        try { Module.SurfTcl.onError("panic", panic); } catch (e) {}
-        throw panic;
+        throw Module.SurfTcl._panicked(UTF8ToString($0));
     }, msg);
 }
 
-static int
-SurfTcl_AppInit(Tcl_Interp* interp)
-{
-    if (SurfTcl_Init(interp) != TCL_OK)
-        printf("Error while initializing SurfTcl! Package will not be present");
-    return 0;
-}
-
-Tcl_Interp*
-SurfTcl_GetInterp()
-{
-    return mainInterp;
-}
-
 static void
-SurfTclMainLoop()
+SurfTclMainLoop(void)
 {
     // TODO(dther) refactor this to flush the entire event queue.
     // It should be highly unlikely that Tcl events block the browser-
@@ -63,61 +40,24 @@ SurfTclMainLoop()
     Tcl_DoOneEvent(TCL_DONT_WAIT|TCL_ALL_EVENTS);
 }
 
+EM_JS(void, ForgetInterp, (void *clientData, Tcl_Interp *interp), {
+    Module.SurfTcl.Interp._forget(interp);
+});
+
+/*
+ * Turns a bare interpreter from Tcl_CreateInterp into a SurfTcl one. Every
+ * SurfTcl.Interp made in JS comes through here; interpreters that Tcl makes
+ * for itself with [interp create] don't, so they start out unable to reach
+ * JS. A parent can lend them what it has with [interp alias].
+ */
 int
-main(int argc, char** argv)
+SurfTcl_AppInit(Tcl_Interp *interp)
 {
-    /*
-     * The panic proc must be installed before Tcl_CreateInterp:
-     * Tcl_SetPanicProc runs Tcl_InitSubsystems, which is the documented
-     * ordering for it.
-     */
-    Tcl_SetPanicProc(SurfTclPanicProc);
-
-    /*
-     * Swap in the non-blocking main-thread notifier before anything touches
-     * the notifier (it initialises lazily on first use). From here on Tcl
-     * never blocks waiting for an event; the rAF main loop below pumps
-     * Tcl_DoOneEvent. See src/surftclNotifier.c.
-     */
-    SurfTcl_InstallNotifier();
-
-    /*
-     * Tcl's script library is a zip that the build embeds at /lib/tcl.zip.
-     * On a desktop, Tcl finds it appended to the executable; here there is no
-     * executable to append to, so mount it by hand where Tcl would have. This
-     * happens before the first interpreter exists, and is announced through
-     * the environment rather than a variable in one interpreter, so that every
-     * interpreter finds it ([interp create] included) and so does the encoding
-     * subsystem.
-     */
-    setenv("TCL_LIBRARY", "//zipfs:/lib/tcl/tcl_library", 1);
-    Tcl_FindExecutable("surftcl");
-    if (TclZipfs_Mount(NULL, "/lib/tcl.zip", "//zipfs:/lib/tcl", NULL) != TCL_OK) {
-        printf("SurfTcl: failed to mount embedded tcl_library zip\n");
+    Tcl_CallWhenDeleted(interp, ForgetInterp, NULL);
+    if (Tcl_Init(interp) != TCL_OK) {
+        return TCL_ERROR;
     }
-    if (TclZipfs_Mount(NULL, "/lib/surftcl.zip", "//zipfs:/lib/surftcl", NULL) != TCL_OK) {
-        printf("SurfTcl: failed to mount embedded surftcl zip\n");
-    }
-
-    mainInterp = Tcl_CreateInterp();
-
-    /*
-     * Make stdin a surftcl channel before anything acquires the Emscripten
-     * fd-0 device (std channels are acquired lazily, so being first is
-     * all it takes). This is what makes `chan event readable stdin` real:
-     * the fd-0 device's watch requests go to the notifier's no-op file
-     * handler stubs, but a surftcl channel delivers readability through
-     * the queued-event path like any other.
-     */
-    SurfTcl_InstallStdChannel();
-
-    if (Tcl_Init(mainInterp) != TCL_OK)
-    {
-        const char* errInfo = Tcl_GetVar(mainInterp, "::errorInfo", TCL_GLOBAL_ONLY);
-        printf("Error while calling Tcl_Init: %s", errInfo);
-    }
-
-    SurfTcl_AppInit(mainInterp);
+    return SurfTcl_Init(interp);
 
     // TODO(dther) we want to load `main.tcl` if it's present inside the zipfs
     // after *all initialisation* is done. Reason being:
@@ -134,9 +74,34 @@ main(int argc, char** argv)
     // I want "give SurfTcl a zip file that would work on a desktop"
     // to be the idiomatic way to package applications for it,
     // so it saves shimming to follow the same behaviour.
-
-    emscripten_set_main_loop(SurfTclMainLoop, 0, 0);
-
-    return 0;
 }
 
+/*
+ * Prepares everything that interpreters share, but doesn't make one: that is
+ * up to the page.
+ */
+int
+main(void)
+{
+    Tcl_SetPanicProc(SurfTclPanicProc);
+    SurfTcl_InstallNotifier();
+
+    /*
+     * Tcl's script library is a zip that the build embeds at /lib/tcl.zip.
+     * On a desktop, Tcl finds it appended to the executable; here there is no
+     * executable to append to, so mount it by hand where Tcl would have. This
+     * happens before the first interpreter exists, and is announced through
+     * the environment rather than a variable in one interpreter, so that every
+     * interpreter finds it ([interp create] included) and so does the encoding
+     * subsystem.
+     */
+    setenv("TCL_LIBRARY", "//zipfs:/lib/tcl/tcl_library", 1);
+    Tcl_FindExecutable("surftcl");
+    if (TclZipfs_Mount(NULL, "/lib/tcl.zip", "//zipfs:/lib/tcl", NULL) != TCL_OK
+            || TclZipfs_Mount(NULL, "/lib/surftcl.zip", "//zipfs:/lib/surftcl", NULL) != TCL_OK) {
+        Tcl_Panic("failed to mount the embedded script libraries");
+    }
+
+    emscripten_set_main_loop(SurfTclMainLoop, 0, 0);
+    return 0;
+}

@@ -1,7 +1,7 @@
 # SurfTcl build — Tcl in the browser. Needs Emscripten on the PATH.
 #
 #   make                build/surftcl-bootstrap.mjs, the module pages import,
-#                       with surftcl.mjs and surftcl.wasm beside it
+#                       with the files it needs beside it
 #   make test           build, then run the test suites under node
 #   make packages       zip each package under tcl/ for release
 #   make surftcl-demo   copy the demo site into the surftcl-demo repo
@@ -25,29 +25,34 @@ OPTIMIZE ?= -Oz -g2
 CFLAGS_SURFTCL = $(OPTIMIZE) -DSTATIC_BUILD=1 -DBUILD_tcl -Isrc \
     -I$(TCL)/unix -I$(TCL)/generic -I$(TCL)/libtommath
 
+# The stack has to outlast Tcl's nesting limit, or runaway recursion overwrites
+# memory instead of being an error. Emscripten's default of 64KB is good for 55
+# nested variable traces.
 LDFLAGS_SURFTCL = $(OPTIMIZE) \
+    -s STACK_SIZE=5MB \
     -s MODULARIZE -s EXPORT_ES6 -s EXPORT_NAME=createSurfTcl \
     -s FORCE_FILESYSTEM=1 \
-    -s ALLOW_TABLE_GROWTH=1 \
     -s ALLOW_MEMORY_GROWTH=1 \
-    -s EXPORTED_RUNTIME_METHODS=cwrap,ccall,FS,addFunction,removeFunction,getValue,UTF8ToString,HEAPU8 \
+    -s EXPORTED_RUNTIME_METHODS=FS,HEAPU8,UTF8ToString \
     -s EXPORTED_FUNCTIONS=$(subst $(space),$(comma),$(strip $(EXPORTS)))
 
-EXPORTS = _main _malloc _free \
-    _SurfTcl_GetInterp _SurfTcl_Eval _SurfTcl_GetStringResult \
-    _SurfTcl_RegisterJsFn _SurfTcl_RevokeJsFn \
-    _SurfTcl_SetJsResultString _SurfTcl_AppendJsErrorCodeElement \
-    _SurfTcl_Panic \
-    _SurfTcl_ChanWrite _SurfTcl_ChanCloseFromJs _SurfTcl_ChanExists _SurfTcl_ChanNames \
-    _SurfTcl_InitJsStringObj _SurfTcl_GetJsStringObjRep _SurfTcl_ReleaseJsStringObj \
-    _SurfTcl_EvalObj _SurfTcl_GetReturnOptions _SurfTcl_GetErrorCode \
-    _SurfTcl_GetErrorInfo _SurfTcl_ReleaseReturnOptions
+# What js/surftcl-bootstrap.mjs calls as Module._<name>. Tcl's own C API can be
+# listed here too, where a function takes and returns nothing but integers.
+EXPORTS = _main \
+    _SurfTcl_InitJsStringObj _SurfTcl_GetObjRep _SurfTcl_GetObjLength \
+    _SurfTcl_ReleaseObj _SurfTcl_GetDictValue \
+    _SurfTcl_AppInit _SurfTcl_EvalObj _SurfTcl_GetVersion _SurfTcl_Panic \
+    _SurfTcl_InstallStdin _SurfTcl_ChanAppend _SurfTcl_ChanEnd \
+    _Tcl_CreateInterp _Tcl_DeleteInterp _Tcl_Preserve _Tcl_Release \
+    _Tcl_GetObjResult _Tcl_SetObjResult _Tcl_SetObjErrorCode _Tcl_GetReturnOptions \
+    _Tcl_NewListObj _Tcl_ListObjAppendElement
 
 comma := ,
 space := $() $()
 
 OBJS     = $(patsubst src/%.c,build/obj/%.o,$(wildcard src/*.c))
-DIST     = build/surftcl-bootstrap.mjs build/surftcl.mjs build/surftcl.wasm
+DIST     = build/surftcl-bootstrap.mjs build/surftcl-eval.mjs \
+           build/surftcl.mjs build/surftcl.wasm
 PACKAGES = $(patsubst tcl/%/pkgIndex.tcl,build/surftcl-%.zip,$(wildcard tcl/*/pkgIndex.tcl))
 
 .PHONY: all test test-suites test-panic packages surftcl-demo clean distclean fullclean
@@ -88,7 +93,7 @@ $(TCLZIP): $(TCL)/unix/Makefile | $(LIBTCL)
 
 # Order-only: these need Tcl's headers unpacked and configured, but a
 # re-configure is no reason to recompile them.
-$(OBJS): build/obj/%.o: src/%.c src/surftcl.h | $(TCL)/unix/Makefile
+$(OBJS): build/obj/%.o: src/%.c src/surftcl.h Makefile | $(TCL)/unix/Makefile
 	@mkdir -p $(@D)
 	emcc $(CFLAGS_SURFTCL) -c $< -o $@
 
@@ -98,7 +103,7 @@ build/surftcl.zip: $(shell find tcl -type f)
 	rm -f $@
 	cd tcl && zip -rq $(CURDIR)/$@ .
 
-build/surftcl.mjs: $(OBJS) $(LIBTCL) $(TCLZIP) build/surftcl.zip
+build/surftcl.mjs: $(OBJS) $(LIBTCL) $(TCLZIP) build/surftcl.zip Makefile
 	emcc $(LDFLAGS_SURFTCL) $(OBJS) $(LIBTCL) \
 	    --embed-file $(TCLZIP)@/lib/tcl.zip \
 	    --embed-file build/surftcl.zip@/lib/surftcl.zip \
@@ -106,7 +111,7 @@ build/surftcl.mjs: $(OBJS) $(LIBTCL) $(TCLZIP) build/surftcl.zip
 
 build/surftcl.wasm: build/surftcl.mjs
 
-build/surftcl-bootstrap.mjs: js/surftcl-bootstrap.mjs
+build/surftcl-bootstrap.mjs build/surftcl-eval.mjs: build/%: js/%
 	@mkdir -p $(@D)
 	cp $< $@
 

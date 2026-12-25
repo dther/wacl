@@ -162,57 +162,48 @@ function appendLog(text, isStderr) {
 const testFiles = ["all.tcl", "bridge.test", "chan.test", "dom.test",
                    "json.test", "stdio.test"];
 
-import("../../build/surftcl-bootstrap.mjs").then((surftcl) => {
-  let interp = surftcl.default;
-    interp.stdout.sink = (t) => appendLog(t, false);
-    interp.stderr.sink = (t) => appendLog(t, true);
+Promise.all([
+  import("../../build/surftcl-bootstrap.mjs"),
+  import("../../build/surftcl-eval.mjs"),
+]).then(async ([{ default: SurfTcl }, { GrantEval }]) => {
+  SurfTcl.stdout.sink = (t) => appendLog(t, false);
+  SurfTcl.stderr.sink = (t) => appendLog(t, true);
 
-    // Grant eval — the packages still need it for their JS shim install.
-    interp.GrantEval();
+  const interp = new SurfTcl.Interp();
+  // The suites define the JS functions they test from the inside.
+  GrantEval(interp);
+  Object.assign(window, { SurfTcl, interp });
 
-    function fetchTest(name) {
-      return fetch("../../tests/" + name).then((r) => {
-        if (!r.ok) throw new Error(name + ": HTTP " + r.status);
-        return r.text();
-      }).then((body) => interp.Module.FS.writeFile("/tests/" + name, body));
-    }
+  const { FS } = SurfTcl.Module;
+  FS.mkdirTree("/tests");
+  await Promise.all(testFiles.map(async (name) => {
+    const r = await fetch("../../tests/" + name);
+    if (!r.ok) throw new Error(name + ": HTTP " + r.status);
+    FS.writeFile("/tests/" + name, await r.text());
+  }));
 
-    interp.Module.FS.mkdirTree("/tests");
-    Promise.all(testFiles.map(fetchTest)).then(() => {
-      statusEl.textContent = "running…";
-      statusEl.className = "running";
+  statusEl.textContent = "running…";
+  statusEl.className = "running";
+  interp.Eval("source /tests/all.tcl");
 
-      try {
-        interp.Eval("source /tests/all.tcl");
-        // tcltest tracks totals in ::tcltest::numTests; we deliberately
-        // don't call cleanupTests anywhere so the counts persist past
-        // the source.
-        const total   = +interp.Eval("set ::tcltest::numTests(Total)");
-        const passed  = +interp.Eval("set ::tcltest::numTests(Passed)");
-        const failed  = +interp.Eval("set ::tcltest::numTests(Failed)");
-        const skipped = +interp.Eval("set ::tcltest::numTests(Skipped)");
-        statusEl.textContent =
-          `${passed} passed · ${failed} failed · ${skipped} skipped (${total})`;
-        statusEl.className = failed > 0 ? "failed" : "passed";
-      } catch (e) {
-        statusEl.textContent = "harness error";
-        statusEl.className = "failed";
-        appendLog((e.errorInfo || String(e)) + "\n", true);
-      }
-    }).catch((e) => {
-      appendLog("fetch failed: " + e + "\n", true);
-      statusEl.textContent = "fetch failed";
-      statusEl.className = "failed";
-    }).finally(() => {
-      // Dismiss the loading overlay regardless of outcome. If it
-      // stayed up on failure, the status pill would update with an
-      // error message *behind* the overlay and the page would look
-      // stuck on "loading…" with no visible reason.
-      loadingEl.classList.add("gone");
-    });
-
-    window.__interp = interp;
-  });
+  // tcltest tracks totals in ::tcltest::numTests; we deliberately don't call
+  // cleanupTests anywhere so the counts persist past the source.
+  const [total, passed, failed, skipped] = ["Total", "Passed", "Failed", "Skipped"]
+    .map((name) => +interp.Eval(`set ::tcltest::numTests(${name})`));
+  statusEl.textContent =
+    `${passed} passed · ${failed} failed · ${skipped} skipped (${total})`;
+  statusEl.className = failed > 0 ? "failed" : "passed";
+}).catch((e) => {
+  statusEl.textContent = "harness error";
+  statusEl.className = "failed";
+  appendLog((e.errorInfo || String(e)) + "\n", true);
+}).finally(() => {
+  // Dismiss the loading overlay regardless of outcome. If it stayed up on
+  // failure, the status pill would update with an error message *behind* the
+  // overlay and the page would look stuck on "loading…" with no visible
+  // reason.
+  loadingEl.classList.add("gone");
+});
 </script>
 
 </body>
