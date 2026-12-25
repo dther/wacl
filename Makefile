@@ -60,7 +60,7 @@ DIST     = build/surftcl-bootstrap.mjs build/surftcl-eval.mjs \
            build/surftcl.mjs build/surftcl.wasm
 PACKAGES = $(patsubst tcl/%/pkgIndex.tcl,build/surftcl-%.zip,$(wildcard tcl/*/pkgIndex.tcl))
 
-.PHONY: all test test-suites test-panic test-upstream packages surftcl-demo clean distclean fullclean
+.PHONY: all test test-suites test-main-loop test-panic test-upstream packages surftcl-demo clean distclean fullclean
 .DELETE_ON_ERROR:
 
 all: $(DIST)
@@ -131,10 +131,13 @@ $(PACKAGES): build/surftcl-%.zip: $(shell find tcl -type f)
 
 # `env node`, not bare node: emsdk_env.sh puts a *directory* named node/
 # first in PATH, and make's own exec stops there instead of searching on.
-test: test-suites test-panic
+test: test-suites test-main-loop test-panic
 
 test-suites: all
 	env node tests/run-headless.mjs
+
+test-main-loop: all
+	env node tests/main-loop.mjs
 
 test-panic: all
 	env node tests/panic-smoke.mjs

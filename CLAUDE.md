@@ -23,7 +23,7 @@ Source `emsdk_env.sh` first. Emscripten 7.0.5 is the version we test with. If
 it's missing, clone `emscripten-core/emsdk` and install that.
 
     make                  build/ (about 40 seconds from nothing)
-    make test             our suites under node, and the panic test
+    make test             our suites under node, the main loop, and panics
     make test-upstream    Tcl's own suite, compared with known-failures.txt
     make surftcl-demo     copy the site into ../surftcl-demo
 
@@ -54,7 +54,7 @@ The class comments in `surftcl-bootstrap.mjs` are the API documentation.
   revoke it before anything untrusted runs. `tcl/dom/` works like this.
 - **The browser owns the event loop.** The notifier never waits, so a `vwait`
   for something only the page could supply is an immediate error. Tcl gets a
-  turn once a frame. See `docs/event-loop.md`.
+  turn once a frame, of about 5 ms. See `docs/event-loop.md`.
 - **stdin is a channel owned by the page** (`src/surftclChan.c`), because
   Emscripten's own can't tell "nothing yet" from end-of-file. stdout and stderr
   are Emscripten devices.

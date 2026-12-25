@@ -31,13 +31,21 @@ SurfTclPanicProc(const char *format, ...)
     }, msg);
 }
 
+/*
+ * How long Tcl may go on starting events, each frame. There has to be a limit:
+ * a file is always ready, so a script with a fileevent on one never runs out.
+ */
+#define TURN_MS 5
+
 static void
 SurfTclMainLoop(void)
 {
-    // TODO(dther) refactor this to flush the entire event queue.
-    // It should be highly unlikely that Tcl events block the browser-
-    // if they do, that's a signal that our event semantics are wrong.
-    Tcl_DoOneEvent(TCL_DONT_WAIT|TCL_ALL_EVENTS);
+    double end = emscripten_get_now() + TURN_MS;
+
+    while (Tcl_DoOneEvent(TCL_DONT_WAIT|TCL_ALL_EVENTS)
+            && emscripten_get_now() < end) {
+        /* Another one. */
+    }
 }
 
 EM_JS(void, ForgetInterp, (void *clientData, Tcl_Interp *interp), {

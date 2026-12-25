@@ -683,7 +683,6 @@ const SurfTcl = {
   TclResult, TclException, TclPanic,
   stdin: null, stdout, stderr,
 
-  // FIXME(dther) this error surface doesn't work right, yet. Ironic.
   // Failure surface. The floor is honesty, not an implicit white lie.
   //
   // The default onError handler fires three channels: stderr (visible

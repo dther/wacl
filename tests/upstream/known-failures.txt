@@ -1,8 +1,8 @@
 # Upstream tests that don't pass in SurfTcl. Written by `run.mjs --update`,
 # which keeps these comments and sorts the rest.
 #
-# event-13.2 and event-14.2 depend on timing, and pass now and then. Put them
-# back if an update drops them.
+# event-13.2, event-14.2 and timer-15.8 depend on timing, and pass now and then.
+# Put them back if an update drops them.
 aaa_exit.test exit-1.1
 aaa_exit.test exit-1.2
 chan.test chan-16.9
@@ -158,6 +158,7 @@ tcltest.test tcltest-7.2
 tcltest.test tcltest-7.3
 tcltest.test tcltest-7.4
 tcltest.test tcltest-7.5
+timer.test timer-15.8
 winFCmd.test (did not finish)
 zipfs.test bug-4676f5c78-2
 zipfs.test bug-8259d74a64

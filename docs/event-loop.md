@@ -27,13 +27,12 @@ Two files:
   desktop, an ordinary file is always ready.
 - **`src/surftclAppInit.c`** — `main` installs the notifier, then registers
   `SurfTclMainLoop` with `emscripten_set_main_loop(loop, 0, 0)`: the
-  browser calls it on every requestAnimationFrame tick, and it runs one
-  `Tcl_DoOneEvent(TCL_DONT_WAIT|TCL_ALL_EVENTS)`. All interpreters share
-  this one queue. (TODO recorded in the
-  code: flush the whole ready queue per tick instead of one event — if
-  Tcl events ever visibly lag the browser, the one-event-per-frame
-  cadence is the first suspect. It would need a time limit as well: with
-  a `fileevent` on an ordinary file, the queue is never empty.)
+  browser calls it on every requestAnimationFrame tick, and it runs
+  `Tcl_DoOneEvent(TCL_DONT_WAIT|TCL_ALL_EVENTS)` until there is nothing
+  left to do, or for 5 ms, whichever is sooner. The limit is there because
+  a `fileevent` on an ordinary file means the queue is never empty. It
+  can't interrupt an event: one slow handler still holds up the page. All
+  interpreters share this one queue.
 
 What this gives, concretely:
 
