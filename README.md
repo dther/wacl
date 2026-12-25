@@ -1,12 +1,9 @@
 # Tclsh? In *my* web browser?
 > It's more likely than you think.
 
-> **This project is now called SurfTcl** (formerly *Wacl*). The rename is
-> mid-flight: code identifiers, namespaces, and packages are `surftcl` /
-> `SurfTcl`, but build artifacts and some paths still carry the old
-> `wacl-` prefix. SurfTcl is a fork of Eckhard Lehmann's
-> [`ecky-l/wacl`](https://github.com/ecky-l/wacl) — not affiliated with
-> the original; see the attribution below.
+> **This project is called SurfTcl** (formerly *Wacl*). It is a fork of
+> Eckhard Lehmann's [`ecky-l/wacl`](https://github.com/ecky-l/wacl) — not
+> affiliated with the original; see the attribution below.
 
 > **Work in progress — not for public use yet.** Everything here is
 > experimental and subject to change without notice; test at your own risk.
@@ -21,18 +18,16 @@ Tcl's mature and battle-tested codebase was portable to the web,
 could be integrated to the web with *new features,*
 while being fast and performant using the new (at the time) Wasm compilation target.
 
-It was last updated 9 years ago- but today, in the Year of Our Lord, 2026,
-it *still compiles! Sort of!*
-This, including the funky little demo in `wasm-minimal-demo/wasm/index.html`,
-was compiled with *Emscripten 5!* Four breaking versions later,
-and it still works!
+It was last updated 9 years ago- but in the Year of Our Lord, 2026,
+it *still compiled! Sort of!* The first version of the revival, with the funky
+little original demo, is preserved at the tag `v0.0.1-minimal`.
 
 I had to strip out all the extra stuff to make this happen-
 the latest `tdom` is no longer patch-compatible,
 and I wanted to see the minimum viable product I could build *right now*
  before I go messing with all the levers.
 
-This minimal SurfTcl demo doesn't have nearly as much features as the original,
+It doesn't have nearly as many features as the original,
 but I intend to expand upon it with all the *stuff* that's happened since
 Wasm and WebComponents were adopted as web technology standards,
 and now that the Web has become more-or-less feature complete.
@@ -40,40 +35,68 @@ and now that the Web has become more-or-less feature complete.
 Watch this space!
 
 ## How do I use it?
-Currently, go to `wasm-minimal-demo/wasm/index.html`.
-Try running the code.
-Stdout is currently redirected straight to the JS console.
-I'm working on making it direct to somewhere user-facing.
 
-## What changed?
-External dependencies have been temporarily removed.
-Dead links need to be fixed, and new patches need to be tested,
-for them to be re-integrated.
+Put the four files that `make` leaves in `build/` (`surftcl-bootstrap.mjs`,
+`surftcl-eval.mjs`, `surftcl.mjs`, `surftcl.wasm`) next to your page:
 
-Makefile has been updated with new recipes for `wacl-minimal`.
-This builds SurfTcl without pulling in external dependencies.
+```html
+<script type="module">
+  import SurfTcl from "./surftcl-bootstrap.mjs";
+
+  SurfTcl.stdout.onText = (text) => document.body.append(text);
+
+  const interp = new SurfTcl.Interp();
+  interp.Eval("puts [clock format [clock seconds]]");
+
+  // Tcl can call the JS functions that you give it, and no others.
+  new SurfTcl.BridgedJsFunction("com.example.title",
+    (interp, title) => { document.title = title; }, { interps: [interp] });
+  interp.Eval("::surftcl::js::call com.example.title {Hello from Tcl}");
+</script>
+```
+
+`demo/index.html` is a complete example, a Tcl REPL in one file.
 
 ## What works?
-- Interpreter definitely interprets Tcl.
-- Stdout goes to the JS Console, not to the demo's output.
-  Ignore all the text on the demo page, all the information is out of date.
-- Event loop works! `after 5000 {puts "hello"}`
-  will schedule the script as you'd expect!
+
+- The Tcl 9.1 language and its standard library, in as many separate
+  interpreters as you like.
+- The event loop. `after 5000 {puts "hello"}` does what you'd expect, even in a
+  tab that's in the background.
+- Stopping a script that won't stop. `while 1 {}` is an error after 10 seconds,
+  instead of a frozen tab. `interp.timeLimit = 60_000` gives an interpreter longer.
+- Stopping a script before it uses up the memory, which would be the end of every
+  interpreter on the page. `SurfTcl.memoryLimit` is 1.75GB unless you lower it.
+- Giving Tcl files, as a zip: `SurfTcl.loadZip(bytes, "app")` puts them under
+  `//zipfs:/app`. Tcl's own `open` works too, on files that last until the page is
+  closed.
+- Calling JS from Tcl and Tcl from JS, nested up to 100 deep.
+- `surftcl::dom` for driving the page, `surftcl::json` for reading JSON, and
+  `surftcl::chan` for passing bytes between the page and a Tcl channel.
+
+A browser tab can't start processes, listen on a socket, or stop and wait, so
+neither can Tcl: `exec` and `socket -server` fail, and so does a `vwait` for
+something that only the page could supply. Leaving out two exhaustive tables of Unicode
+data, Tcl's own test suite has about 80,000 tests. SurfTcl fails about 170 of them
+and skips another 6,700; five of the 175 files stop partway. They're listed in
+`tests/upstream/known-failures.txt`.
+
+**Mind the memory if your page is meant for phones.** Tcl can have 2GB at the very
+most, which all the interpreters share, and a phone may offer far less. By [one
+report](https://bugs.webkit.org/show_bug.cgi?id=269777), iOS can only be relied on
+for about 300MB. Past that it may close the page, with no error for Tcl to catch.
+So that's where SurfTcl puts a warning in the JS console. `SurfTcl.memoryWarning`
+moves it, and `Infinity` turns it off.
 
 ## How do I build?
 
-- Install Emscripten 5.0.2 and activate it with `source $EMSDK/emsdk_env.sh`.
+- Install Emscripten 7.0.5 and activate it with `source $EMSDK/emsdk_env.sh`.
   - Use a well-known shell like Bash for this. I used `yash` and it doesn't work.
 - `make`
-- `wacl-minimal.js` and `wacl-minimal.wasm` are your artefacts
-  (gitignored — regenerated by the build, not committed)
+- `python3 -m http.server`, and open <http://localhost:8000/demo/>.
 
-`make surftcl-demo` builds the wasm and copies the demo site (pages, wasm,
-package and test sources) into the sibling `surftcl-demo` repo — the
-separate GitHub Pages repository, regenerated from this tree.
-
-The Makefile edits are quick and dirty and NOT heavily tested,
-so best of luck. A future rewrite is highly likely.
+`make test` runs the tests under node, and `make test-upstream` runs Tcl's own.
+The rest is at the top of the `Makefile`.
 
 ## What's next?
 An *embeddable* terminal.

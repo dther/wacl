@@ -1,189 +1,193 @@
-# SurfTcl build — Tcl 9 in the browser.
+# SurfTcl build — Tcl in the browser. Needs Emscripten on the PATH.
 #
-# Targets that matter:
-#   make tcl          download and unpack Tcl 9 source under ./tcl/
-#   make minimal      build surftcl.mjs + surftcl.wasm and copy them (with
-#                     js/surftcl-bootstrap.mjs) into wacl-minimal-demo/
-#   make surftcl-demo build the wasm, then copy the demo site (pages, wasm,
-#                     packages, tests) into the surftcl-demo repo
-#   make packages     build the per-package release zips under ext/build/
-#   make test         build the wasm + zips, then run the tcltest suites
-#   make clean        remove build artefacts but keep ./tcl/
-#   make distclean    also remove ./tcl/
-#   make fullclean    remove the Tcl source tar, too
-#
-# The extensions/all/install/package targets that were here for the
-# 8.6 era (with tdom + rl_json + tcllib) are gone for now; they'll
-# come back once tdom has been re-patched against Tcl 9 and the
-# extension story has been thought through. See CLAUDE.md.
+#   make                build/surftcl-bootstrap.mjs, the module pages import,
+#                       with the files it needs beside it
+#   make test           build, then run the test suites under node
+#   make test-upstream  run Tcl's own test suite against SurfTcl, and compare
+#                       with the failures we know about
+#   make packages       zip each package under tcl/ for release
+#   make surftcl-demo   copy the demo site into the surftcl-demo repo
+#   make clean          remove everything built, keep the unpacked Tcl source
+#   make distclean      remove the Tcl source too, keep its tarball
+#   make fullclean      remove the tarball as well
 
-TCLVERSION ?= 9.0.3
-TCLSRC      = tcl$(TCLVERSION)-src.tar.gz
-TCLURL      = https://prdownloads.sourceforge.net/tcl/$(TCLSRC)
+TCLVERSION ?= 9.1.0
+TCLSERIES   = $(basename $(TCLVERSION))
+TCL         = vendor/tcl$(TCLVERSION)
+TCLTAR      = $(TCL)-src.tar.gz
+TCLURL      = https://prdownloads.sourceforge.net/tcl/$(notdir $(TCLTAR))
+LIBTCL      = $(TCL)/unix/libtcl$(TCLSERIES).a
+TCLZIP      = $(TCL)/unix/libtcl$(TCLVERSION).zip
 
-BCFLAGS ?= -Oz -g2 -s WASM=1
-#BCFLAGS ?= -O0 -g4 -s WASM=1
-
-# The generated GitHub Pages site lives in its own repo (dther/surftcl-demo),
-# rebuilt from this tree by `make surftcl-demo`. Default to a sibling checkout.
+# The GitHub Pages site is a separate repo, regenerated from this one.
 DEMOREPO ?= ../surftcl-demo
 
-WASMFLAGS_MINIMAL = \
-    $(BCFLAGS) \
-    -s MODULARIZE \
-    -s EXPORT_ES6 \
-    -s EXPORT_NAME=createSurfTcl \
+OPTIMIZE ?= -Oz -g2
+
+CFLAGS_SURFTCL = $(OPTIMIZE) -DSTATIC_BUILD=1 -DBUILD_tcl -Isrc \
+    -I$(TCL)/unix -I$(TCL)/generic -I$(TCL)/libtommath
+
+# The stack has to outlast Tcl's nesting limit, or runaway recursion overwrites
+# memory instead of being an error. Emscripten's default of 64KB is good for 55
+# nested variable traces. The --wraps are explained in src/surftclLimit.c.
+LDFLAGS_SURFTCL = $(OPTIMIZE) \
+    -Wl,--wrap=Tcl_CreateInterp -Wl,--wrap=emscripten_resize_heap \
+    -s STACK_SIZE=5MB \
+    -s MODULARIZE -s EXPORT_ES6 -s EXPORT_NAME=createSurfTcl \
     -s FORCE_FILESYSTEM=1 \
-    -s ALLOW_TABLE_GROWTH=1 \
-    -s EXPORTED_RUNTIME_METHODS=cwrap,ccall,FS,addFunction,removeFunction,getValue,UTF8ToString,HEAPU8 \
-    --embed-file vendor/tcl/unix/libtcl9.0.3.zip@/lib/tcl.zip
-# FIXME(dther) we should embed a second file here, `/lib/surftcl.zip`, that holds our initialisation tcl
-#   --embed-file surftcl.zip@/lib/surftcl.zip
+    -s ALLOW_MEMORY_GROWTH=1 \
+    -s EXPORTED_RUNTIME_METHODS=HEAPU8,UTF8ToString \
+    -s EXPORTED_FUNCTIONS=$(subst $(space),$(comma),$(strip $(EXPORTS)))
 
-SURFTCLEXPORTS = \
-    -s EXPORTED_FUNCTIONS="\
-        _main,\
-        _SurfTcl_GetInterp,\
-        _SurfTcl_Eval,\
-        _SurfTcl_GetStringResult,\
-        _SurfTcl_RegisterJsFn,\
-        _SurfTcl_RevokeJsFn,\
-        _SurfTcl_SetJsResultString,\
-        _SurfTcl_AppendJsErrorCodeElement,\
-        _SurfTcl_Panic,\
-        _SurfTcl_ChanWrite,\
-        _SurfTcl_ChanCloseFromJs,\
-        _SurfTcl_ChanExists,\
-        _SurfTcl_ChanNames,\
-        _SurfTcl_InitJsStringObj,\
-        _SurfTcl_GetJsStringObjRep,\
-        _SurfTcl_ReleaseJsStringObj,\
-        _SurfTcl_EvalObj,\
-        _SurfTcl_GetReturnOptions,\
-        _SurfTcl_GetErrorCode,\
-        _SurfTcl_GetErrorInfo,\
-        _SurfTcl_ReleaseReturnOptions,\
-        _malloc,\
-        _free\
-    "
+EMBED = --embed-file $(TCLZIP)@/lib/tcl.zip \
+    --embed-file build/surftcl.zip@/lib/surftcl.zip
 
-SURFTCLCC = \
-    -I vendor/tcl/unix -I vendor/tcl/generic -I vendor/tcl/libtommath -I opt $(BCFLAGS) \
-    -DSTATIC_BUILD=1 -DBUILD_tcl -DTCL_THREADS=0
+# What js/surftcl-bootstrap.mjs calls as Module._<name>. Tcl's own C API can be
+# listed here too, where a function takes and returns nothing but integers.
+EXPORTS = _main \
+    _SurfTcl_InitJsStringObj _SurfTcl_GetObjRep _SurfTcl_GetObjLength \
+    _SurfTcl_ReleaseObj _SurfTcl_GetDictValue \
+    _SurfTcl_AppInit _SurfTcl_EvalObj _SurfTcl_GetVersion _SurfTcl_Panic \
+    _SurfTcl_OpenStdChan _SurfTcl_ChanAppend _SurfTcl_ChanEnd \
+    _SurfTcl_TakeTurn _SurfTcl_ResumeStopped _SurfTcl_ForgetMemoryUse \
+    _TclZipfs_MountBuffer _Tcl_AttemptAlloc _Tcl_Free \
+    _SurfTcl_CreateInterp _Tcl_DeleteInterp _Tcl_Preserve _Tcl_Release \
+    _Tcl_GetObjResult _Tcl_SetObjResult _Tcl_SetObjErrorCode _Tcl_GetReturnOptions \
+    _Tcl_NewListObj _Tcl_ListObjAppendElement
 
-.PHONY: minimal surftcl-demo packages test clean distclean fullclean
+comma := ,
+space := $() $()
 
-default: minimal
+OBJS     = $(patsubst src/%.c,build/obj/%.o,$(wildcard src/*.c))
+DIST     = build/surftcl-bootstrap.mjs build/surftcl-eval.mjs \
+           build/surftcl.mjs build/surftcl.wasm
+PACKAGES = $(patsubst tcl/%/pkgIndex.tcl,build/surftcl-%.zip,$(wildcard tcl/*/pkgIndex.tcl))
 
-# The package pipeline lives in ext/. The headless suite loads packages
-# from the zips it produces, and reads the wasm the same build emits into
-# wacl-minimal-demo/ — now that the wasm isn't committed, `test` builds it.
-packages:
-	$(MAKE) -C ext
+.PHONY: all test test-suites test-main-loop test-limits test-panic test-upstream packages surftcl-demo clean distclean fullclean
+.DELETE_ON_ERROR:
 
-# `env node`, not bare node: emsdk_env.sh puts the emsdk root — which
-# contains a *directory* named node/ — first in PATH, and make's own
-# fast-path exec stops there with EACCES instead of continuing the
-# search the way a shell (or env) does.
-test: minimal packages
+all: $(DIST) build/tests.zip
+
+# ---- Tcl itself, from an unmodified source tree ----
+
+$(TCLTAR):
+	mkdir -p $(@D)
+	wget -O $@.part $(TCLURL) && mv $@.part $@
+
+$(TCL)/unix/configure: | $(TCLTAR)
+	tar -C vendor -xf $(TCLTAR)
+
+# Configure is told three things it can't work out for itself when
+# cross-compiling:
+#
+#   -I.../zlib      Tcl falls back to its bundled zlib, but only adds the
+#                   include path to zlib's own objects, not to tclZlib.c etc.
+#   -DDUPTRAVERSE_  How deep the regexp compiler may recurse. Tcl's 15000 is
+#                   for a desktop's stack. Chromium's runs out after 6400 or
+#                   so, which is fatal, where reaching the limit is an error.
+#   ac_cv_header_*  Emscripten ships sys/epoll.h without the rest of what the
+#                   epoll notifier needs, so steer Tcl to select(). Neither
+#                   ever runs: surftclNotifier.c replaces the notifier at boot.
+$(TCL)/unix/Makefile: $(TCL)/unix/configure
+	cd $(@D) && ac_cv_header_sys_epoll_h=no \
+	    CFLAGS="-I$(CURDIR)/$(TCL)/compat/zlib -DDUPTRAVERSE_MAX_DEPTH=4000" \
+	    emconfigure ./configure --disable-load --disable-shared
+
+$(LIBTCL): $(TCL)/unix/Makefile
+	cd $(@D) && emmake $(MAKE) $(@F)
+
+# Order-only on the library so that two sub-makes never share the directory.
+$(TCLZIP): $(TCL)/unix/Makefile | $(LIBTCL)
+	cd $(@D) && emmake $(MAKE) $(@F)
+
+# ---- SurfTcl ----
+
+# Order-only: these need Tcl's headers unpacked and configured, but a
+# re-configure is no reason to recompile them.
+$(OBJS): build/obj/%.o: src/%.c src/surftcl.h Makefile | $(TCL)/unix/Makefile
+	@mkdir -p $(@D)
+	emcc $(CFLAGS_SURFTCL) -c $< -o $@
+
+# Mounted at //zipfs:/lib/surftcl; every interpreter sources its init.tcl.
+build/surftcl.zip: $(shell find tcl -type f)
+	@mkdir -p $(@D)
+	rm -f $@
+	cd tcl && zip -rq $(CURDIR)/$@ .
+
+# For the runners, under node and in the browser, to load as a page would.
+build/tests.zip: tests/all.tcl $(wildcard tests/*.test)
+	@mkdir -p $(@D)
+	rm -f $@
+	zip -jq $@ $^
+
+build/surftcl.mjs: $(OBJS) $(LIBTCL) $(TCLZIP) build/surftcl.zip Makefile
+	emcc $(LDFLAGS_SURFTCL) $(EMBED) $(OBJS) $(LIBTCL) -o $@
+
+build/surftcl.wasm: build/surftcl.mjs
+
+build/surftcl-bootstrap.mjs build/surftcl-eval.mjs: build/%: js/%
+	@mkdir -p $(@D)
+	cp $< $@
+
+# A release zip holds one package directory at its root, so a consumer mounts
+# it anywhere and adds the mountpoint to auto_path.
+packages: $(PACKAGES)
+
+$(PACKAGES): build/surftcl-%.zip: $(shell find tcl -type f)
+	@mkdir -p $(@D)
+	rm -f $@
+	cd tcl && zip -rq $(CURDIR)/$@ $*
+
+# `env node`, not bare node: emsdk_env.sh puts a *directory* named node/
+# first in PATH, and make's own exec stops there instead of searching on.
+test: test-suites test-main-loop test-limits test-panic
+
+test-suites: all
 	env node tests/run-headless.mjs
+
+test-main-loop: all
+	env node tests/main-loop.mjs
+
+test-limits: all
+	env node tests/limits.mjs
+
+test-panic: all
 	env node tests/panic-smoke.mjs
 
-vendor/tcl:
-	wget -nc $(TCLURL)
-	mkdir -p vendor/tcl
-	tar -C vendor/tcl --strip-components=1 -xf $(TCLSRC)
+# ---- Tcl's own test suite ----
 
-# FIXME(dther) `vendor/tcl` instead, so that we can use `tcl/` for our own scripts
+test-upstream: build/upstream/surftcl.mjs
+	env node tests/upstream/run.mjs
 
-# Tcl 9's Makefile.in has two issues that we patch in-place after configure:
-#
-#  1. CC_SWITCHES doesn't include ZLIB_INCLUDE. When configure decides to
-#     use bundled compat/zlib (the Emscripten sysroot has no system zlib),
-#     generic .c files that #include "zlib.h" can't find it. Upstream bug,
-#     worth a patch eventually.
-#
-#  2. -DTCL_THREADS=0 isn't reachable from configure flags any more — Tcl 9
-#     removed --disable-threads, and TCL_THREADS defaults to 1 in tclInt.h.
-#     Threads pull in pthread_kill, which Emscripten doesn't provide because
-#     wasm/WebWorkers don't have POSIX signals. We force-disable here.
-vendor/tcl/unix/Makefile: vendor/tcl
-	cd vendor/tcl/unix && emconfigure ./configure --disable-load --disable-shared
-	cd vendor/tcl/unix && sed -i \
-	    's|^CC_SWITCHES = $$(STUB_CC_SWITCHES) -DBUILD_tcl|CC_SWITCHES = $$(STUB_CC_SWITCHES) $${ZLIB_INCLUDE} -DTCL_THREADS=0 -DBUILD_tcl|' Makefile
+# The same runtime, with the C half of Tcl's test suite linked in.
+UPSTREAM_OBJS = tclTest.o tclTestObj.o tclTestProcBodyObj.o tclTestABSList.o \
+    tclMutexTest.o tclThreadTest.o tclUnixTest.o
 
-vendor/tcl/unix/libtcl9.0.a: vendor/tcl/unix/Makefile
-	cd vendor/tcl/unix && emmake make libtcl9.0.a
+build/upstream/surftcl.mjs: $(DIST) tests/upstream/testInit.c tests/upstream/ws.js
+	mkdir -p $(@D)/node_modules
+	cd $(TCL)/unix && emmake $(MAKE) $(UPSTREAM_OBJS) libtclstub.a
+	cp build/surftcl-bootstrap.mjs $(@D)/
+	cp tests/upstream/ws.js $(@D)/node_modules/
+	cp -R $(TCL)/tests $(@D)/
+	rm -f $(@D)/tests.zip
+	cd $(@D)/tests && zip -rq ../tests.zip .
+	emcc $(CFLAGS_SURFTCL) $(LDFLAGS_SURFTCL) $(EMBED) $(OBJS) \
+	    tests/upstream/testInit.c $(addprefix $(TCL)/unix/,$(UPSTREAM_OBJS)) \
+	    $(LIBTCL) $(TCL)/unix/libtclstub.a -o $@
 
-# FIXME(dther) put all our necessary Tcl init scripts in the directory named `surftcl/...`?
-#surftcl.zip: surftcl/init.tcl
-#	zip... it... up...?
-
-# Order-only: the opt/ compiles include headers from the Tcl source tree,
-# so on a cold build the tree must be unpacked and configured first. Order-
-# only because a re-download/re-configure shouldn't force .o rebuilds.
-surftcl.o surftclAppInit.o surftclNotifier.o surftclChan.o: | vendor/tcl/unix/Makefile
-
-surftcl.o: opt/surftcl.c
-	emcc $(SURFTCLCC) -c $^ -o $@
-
-surftclAppInit.o: opt/surftclAppInit.c
-	emcc $(SURFTCLCC) -c $^ -o $@
-
-surftclNotifier.o: opt/surftclNotifier.c
-	emcc $(SURFTCLCC) -c $^ -o $@
-
-surftclChan.o: opt/surftclChan.c
-	emcc $(SURFTCLCC) -c $^ -o $@
-
-surftcl.mjs: surftcl.o surftclAppInit.o surftclNotifier.o surftclChan.o vendor/tcl/unix/libtcl9.0.a
-	emcc $(WASMFLAGS_MINIMAL) $(SURFTCLEXPORTS) \
-	    $^ -o $@
-
-surftcl.wasm: surftcl.mjs
-
-minimal: surftcl.mjs surftcl.wasm js/surftcl-bootstrap.mjs
-	cp $^ wacl-minimal-demo/
-
-# Generate the surftcl-demo repo (the GitHub Pages site) from this tree: the
-# demo pages, the freshly built wasm, and the package and test files the pages
-# fetch at boot. The layout mirrors this tree so the pages' relative fetches
-# resolve unchanged; a root index.html redirects to wacl-minimal-demo/. The
-# repo is a rebuilt artifact — regenerate and commit it on every change,
-# keeping the wasm out of source-tree history. DEMOREPO is the demo checkout.
-surftcl-demo: minimal
-	mkdir -p $(DEMOREPO)/wacl-minimal-demo/playground \
-	         $(DEMOREPO)/wacl-minimal-demo/tests $(DEMOREPO)/tests
-	cp wacl-minimal-demo/index.html            $(DEMOREPO)/wacl-minimal-demo/
-	cp wacl-minimal-demo/playground/index.html $(DEMOREPO)/wacl-minimal-demo/playground/
-	cp wacl-minimal-demo/tests/index.html      $(DEMOREPO)/wacl-minimal-demo/tests/
-	cp surftcl.mjs surftcl.wasm js/surftcl-bootstrap.mjs $(DEMOREPO)/wacl-minimal-demo/
-	rm -rf $(DEMOREPO)/packages && cp -R packages $(DEMOREPO)/packages
-	cp tests/all.tcl tests/wacl-*.test         $(DEMOREPO)/tests/
-	printf '%s\n' \
-	    '<!doctype html>' \
-	    '<html lang="en">' \
-	    '<head>' \
-	    '<meta charset="utf-8">' \
-	    '<title>SurfTcl — Tcl in the browser</title>' \
-	    '<meta http-equiv="refresh" content="0; url=wacl-minimal-demo/">' \
-	    '<link rel="canonical" href="wacl-minimal-demo/">' \
-	    '</head>' \
-	    '<body>' \
-	    '<p><a href="wacl-minimal-demo/">SurfTcl demo →</a></p>' \
-	    '</body>' \
-	    '</html>' > $(DEMOREPO)/index.html
+# The site keeps this tree's layout, so the pages' relative URLs work as-is.
+surftcl-demo: all
+	mkdir -p $(DEMOREPO)/build
+	cp -R demo $(DEMOREPO)/
+	cp $(DIST) build/tests.zip $(DEMOREPO)/build/
+	cp demo/redirect.html $(DEMOREPO)/index.html
 
 clean:
-	rm -f *.o surftcl.mjs surftcl.wasm \
-	    wacl-minimal-demo/surftcl.mjs wacl-minimal-demo/surftcl.wasm \
-	    wacl-minimal-demo/surftcl-bootstrap.mjs
-	if [ -e vendor/tcl/unix/Makefile ] ; then cd vendor/tcl/unix && make clean ; fi
+	rm -rf build
+	if [ -e $(TCL)/unix/Makefile ]; then $(MAKE) -C $(TCL)/unix clean; fi
 
-# We don't ever change the Tcl source tarball directly,
-# so preserve it by default to save bandwidth.
-distclean: clean
-	rm -rf vendor/tcl
+distclean:
+	rm -rf build $(TCL)
 
 fullclean: distclean
-	rm -f $(TCLSRC)
+	rm -f $(TCLTAR)

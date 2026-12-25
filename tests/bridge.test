@@ -1,0 +1,370 @@
+# surftcl::js bridge — tcltest suite.
+#
+# Exercises the bridge surface (::surftcl::js::call) directly, not through a
+# package. Focus: the re-entrancy and error-propagation contract that the
+# removal of the old eval-fence rests on. JS and Tcl share one thread and
+# one event loop; a JS function invoked mid-Tcl may call straight back into
+# the interpreter, and a JS-side failure must arrive Tcl-side as a catchable
+# error with its trace intact — never silently swallowed.
+#
+# Runs identically headless and in the browser; needs only the host-granted
+# `eval`, which it uses to define the functions under test.
+
+package require tcltest
+namespace import ::tcltest::*
+
+proc js {script} { ::surftcl::js::call eval $script }
+
+# ----- re-entrancy: a JS callback can call straight back into Tcl -----
+test bridge-reentrant-1.1 {a JS function may synchronously re-enter SurfTcl_Eval} -body {
+    # Under the old fence this raised "re-entrant SurfTcl_Eval not supported".
+    # Now it just works: the inner eval runs while the outer js::call is
+    # still on the stack, the way Tcl re-enters itself everywhere else.
+    ::surftcl::js::call eval {this.Eval("expr 2+3")}
+} -result 5
+
+test bridge-reentrant-1.2 {the re-entered eval shares the one interpreter} -body {
+    set ::v 10
+    ::surftcl::js::call eval {this.Eval("incr ::v 5")}
+    set ::v
+} -cleanup {
+    unset -nocomplain ::v
+} -result 15
+
+# ----- errors: translated, catchable, and never silently swallowed -----
+test bridge-error-1.1 {a thrown JS exception becomes a catchable Tcl error} -body {
+    catch {::surftcl::js::call eval {throw new Error("boom")}} msg
+    set msg
+} -match glob -result {*boom*}
+
+test bridge-error-1.2 {a thrown JS exception raises TCL_ERROR} -body {
+    catch {::surftcl::js::call eval {throw new Error("boom")}}
+} -result 1
+
+test bridge-error-2.1 {a nested Eval failure propagates its message out} -body {
+    catch {::surftcl::js::call eval {this.Eval("error inner-boom")}} msg
+    set msg
+} -match glob -result {*inner-boom*}
+
+test bridge-error-2.2 {the nested failure's trace survives in errorInfo} -body {
+    # The whole point of NOT save/restoring interp state: a propagated
+    # JS-side failure leaves its Tcl trace where a handler can read it.
+    catch {::surftcl::js::call eval {this.Eval("error inner-boom")}} msg opts
+    string match {*inner-boom*} [dict get $opts -errorinfo]
+} -result 1
+
+test bridge-error-3.1 {a failure two JS calls deep is still only an error} -body {
+    # The error code used to live in one global list, which the outer call
+    # would append to after Tcl had shared it: a panic.
+    js {
+        const interps = [this];
+        new BridgedJsFunction("test.inner", () => { throw new Error("deep") }, { interps });
+        new BridgedJsFunction("test.outer", (interp) => interp.Eval("::surftcl::js::call test.inner"), { interps });
+    }
+    list [catch {::surftcl::js::call test.outer} msg opts] \
+        [string match *deep* $msg] [dict get $opts -errorcode]
+} -result {1 1 {SURFTCL JS THREW Error}}
+
+test bridge-error-3.2 {a handled inner failure leaves nothing behind} -body {
+    js {
+        new BridgedJsFunction("test.handled", (interp) => {
+            try { interp.Eval("::surftcl::js::call test.inner") } catch {}
+            throw TclResult.error("outer", { errorCode: ["OUTER"] });
+        }, { interps: [this] });
+    }
+    list [catch {::surftcl::js::call test.handled} msg opts] $msg [dict get $opts -errorcode]
+} -result {1 outer OUTER}
+
+test bridge-error-4.1 {runaway recursion through JS is a Tcl error} -body {
+    js {
+        new BridgedJsFunction("test.forever", (interp) => interp.Eval("::surftcl::js::call test.forever"), { interps: [this] });
+    }
+    list [catch {::surftcl::js::call test.forever} msg] \
+        [string match "*too many nested evaluations*" $msg] [expr {1 + 1}]
+} -result {1 1 2}
+
+test bridge-error-5.1 {a value with no string form is reported by type} -body {
+    js {Object.create(null)[Symbol.toPrimitive]; Symbol("s"); "ok"}
+    js {
+        new BridgedJsFunction("test.badtype", () => Object.create(null), { interps: [this] });
+    }
+    list [catch {::surftcl::js::call test.badtype} msg opts] $msg [dict get $opts -errorcode]
+} -result {1 {SurfTcl JS call returned non-serializable [object Object]} {SURFTCL JS BADTYPE {[object Object]}}}
+
+test bridge-error-4.2 {runaway recursion through a trace, without JS, is one too} -body {
+    # Each level costs far more C stack than a proc call does.
+    proc again {n} {
+        if {$n == 0} { return bottom }
+        set x 1
+        trace add variable x read "again [expr {$n - 1}];#"
+        set x
+    }
+    again 400
+    proc forever {} { lsort -command {apply {{a b} {forever}}} {1 2} }
+    list [catch forever msg opts] $msg [dict get $opts -errorcode]
+} -cleanup {
+    rename again {}
+    rename forever {}
+} -result {1 {too many nested evaluations (infinite loop?)} {TCL LIMIT STACK}}
+
+test bridge-error-4.3 {a regexp too deep for the browser's stack is one too} -body {
+    list [catch {regexp {(x{200}){200}$y} x} msg] $msg
+} -match glob -result {1 {*compile regular expression pattern*}}
+
+# ----- strings: any length, any character -----
+js {
+    const interps = [this];
+    new BridgedJsFunction("test.repeat", (interp, n) => "x".repeat(n), { interps });
+    new BridgedJsFunction("test.length", (interp, s) => s.length, { interps });
+    new BridgedJsFunction("test.echo", (interp, s) => s, { interps });
+    new BridgedJsFunction("test.codes", (interp, s) =>
+        Array.from(s, (c) => c.codePointAt(0).toString(16)).join(" "), { interps });
+}
+
+test bridge-string-1.1 {a result far larger than the wasm stack} -body {
+    string length [::surftcl::js::call test.repeat 30000000]
+} -result 30000000
+
+test bridge-string-1.2 {an argument far larger than the wasm stack} -body {
+    ::surftcl::js::call test.length [string repeat x 30000000]
+} -result 30000000
+
+test bridge-string-1.3 {an error message larger than the wasm stack} -body {
+    js {
+        new BridgedJsFunction("test.longerror", () => TclResult.error("e".repeat(200000)), { interps: [this] });
+    }
+    list [catch {::surftcl::js::call test.longerror} msg] [string length $msg]
+} -result {1 200000}
+
+test bridge-string-2.1 {NUL reaches JS as NUL} -body {
+    ::surftcl::js::call test.codes "a\0b\0"
+} -result {61 0 62 0}
+
+test bridge-string-2.2 {NUL comes back as NUL} -body {
+    set s [::surftcl::js::call test.echo "\0a\0\0b"]
+    list [string length $s] [string equal $s "\0a\0\0b"]
+} -result {5 1}
+
+test bridge-string-2.3 {NUL survives Eval, in both directions} -body {
+    js {
+        const result = this.Eval("string cat \"a\0b\" [string length \"a\0b\"]");
+        String(result === "a\0b3")
+    }
+} -result true
+
+test bridge-string-2.4 {characters of every encoded length} -body {
+    set s "a\u00e9\u20ac\U1F600\ufeff"
+    list [::surftcl::js::call test.codes $s] [string equal $s [::surftcl::js::call test.echo $s]]
+} -result {{61 e9 20ac 1f600 feff} 1}
+
+test bridge-string-2.5 {a leading byte order mark is a character like any other} -body {
+    string length [::surftcl::js::call test.echo "\ufeffx"]
+} -result 2
+
+# ----- calling convention -----
+test bridge-call-1.1 {the function receives the calling interpreter, then its arguments} -body {
+    js {
+        new BridgedJsFunction("test.args", (interp, ...args) => [interp === this, ...args].join("|"), { interps: [this] });
+    }
+    ::surftcl::js::call test.args a {b c} {}
+} -result {true|a|b c|}
+
+test bridge-call-1.2 {argument counts are checked when they were declared} -body {
+    js {
+        new BridgedJsFunction("test.arity", () => "ok", { interps: [this], minArgs: 1, maxArgs: 2 });
+    }
+    lmap args {{} a {a b} {a b c}} {catch {::surftcl::js::call test.arity {*}$args}}
+} -result {1 0 0 1}
+
+test bridge-call-1.3 {a wrong argument count has Tcl's own error code} -body {
+    ::surftcl::js::call test.arity
+} -returnCodes error -errorCode {TCL WRONGARGS} -match glob -result {wrong # args*}
+
+test bridge-call-1.4 {an unknown function} -body {
+    ::surftcl::js::call test.nonesuch
+} -returnCodes error -errorCode {SURFTCL JS NOTFOUND} -result {no such JS function: "test.nonesuch"}
+
+test bridge-call-2.1 {handles are unique} -body {
+    js {
+        try { new BridgedJsFunction("test.args", () => {}); "no-throw" }
+        catch (e) { e.name }
+    }
+} -result TypeError
+
+test bridge-call-2.2 {async functions are refused} -body {
+    js {
+        try { new BridgedJsFunction("test.async", async () => {}); "no-throw" }
+        catch (e) { e.name }
+    }
+} -result TypeError
+
+test bridge-call-3.1 {break and continue act on the loop around the call} -body {
+    js {
+        new BridgedJsFunction("test.control", (interp, code) => new TclResult(code), { interps: [this] });
+    }
+    set seen {}
+    foreach code {ok continue ok break ok} {
+        ::surftcl::js::call test.control $code
+        lappend seen $code
+    }
+    set seen
+} -result {ok ok}
+
+# ----- revoking -----
+test bridge-revoke-1.1 {Tcl can give up a grant, once} -body {
+    js {new BridgedJsFunction("test.revoke", () => "ok", { interps: [this] }); ""}
+    list [::surftcl::js::call test.revoke] \
+        [::surftcl::js::revoke test.revoke] [::surftcl::js::revoke test.revoke] \
+        [catch {::surftcl::js::call test.revoke}] \
+        [expr {"test.revoke" in [::surftcl::js::names]}]
+} -result {ok 1 0 1 0}
+
+test bridge-revoke-2.1 {eval can be sealed, for one interpreter} -body {
+    js {
+        const other = new Interp();
+        GrantEval(other);
+        const before = other.Eval("::surftcl::js::call eval {6 * 7}");
+        RevokeEvalPermanently(other);
+        let result = before + " " + other.Eval("catch {::surftcl::js::call eval {6 * 7}}");
+        try { GrantEval(other); result += " regranted" } catch { result += " sealed" }
+        other.delete();
+        result
+    }
+} -result {42 1 sealed}
+
+test bridge-revoke-1.2 {a function may be revoked while it runs} -body {
+    js {
+        new BridgedJsFunction("test.selfrevoke", (interp) => {
+            BridgedJsFunction.get("test.selfrevoke").revoke(interp);
+            return "survived";
+        }, { interps: [this] });
+    }
+    list [::surftcl::js::call test.selfrevoke] [catch {::surftcl::js::call test.selfrevoke}]
+} -result {survived 1}
+
+# ----- Eval -----
+test bridge-eval-1.1 {Eval runs at global scope, whatever proc led to it} -body {
+    js {
+        new BridgedJsFunction("test.eval", (interp, script) => interp.Eval(script), { interps: [this] });
+    }
+    proc localScope {} {
+        set local 1
+        ::surftcl::js::call test.eval {list [info level] [info exists local]}
+    }
+    localScope
+} -cleanup {
+    rename localScope {}
+} -result {0 0}
+
+test bridge-eval-2.1 {return ends the script, as at top level} -body {
+    ::surftcl::js::call test.eval {return early; error unreachable}
+} -result early
+
+test bridge-eval-2.2 {return -code error is an error} -body {
+    ::surftcl::js::call test.eval {return -code error -errorcode {A B} oops}
+} -returnCodes error -match glob -result {*A B*oops*}
+
+test bridge-eval-2.3 {a stray break is an error} -body {
+    ::surftcl::js::call test.eval break
+} -returnCodes error -match glob -result {*command returned bad code: 3*}
+
+# ----- more than one interpreter -----
+test interp-1.1 {interpreters share no variables} -body {
+    set ::v ours
+    js {
+        const other = new Interp();
+        other.Eval("set ::v theirs");
+        const both = [this.Eval("set ::v"), other.Eval("set ::v")].join(" ");
+        other.delete();
+        both
+    }
+} -cleanup {
+    unset ::v
+} -result {ours theirs}
+
+test interp-1.2 {a grant is for one interpreter} -body {
+    js {
+        const other = new Interp();
+        let result;
+        try { other.Eval("::surftcl::js::call test.echo hi") }
+        catch (e) { result = e.errorCode }
+        BridgedJsFunction.get("test.echo").grant(other);
+        result += " / " + other.Eval("::surftcl::js::call test.echo hi");
+        BridgedJsFunction.get("test.echo").revoke(other);
+        result += " / " + this.Eval("::surftcl::js::call test.echo hi");
+        other.delete();
+        result
+    }
+} -result {SURFTCL JS NOTFOUND / hi / hi}
+
+test interp-1.3 {a function called from two interpreters can tell them apart} -body {
+    js {
+        const other = new Interp();
+        new BridgedJsFunction("test.who", (interp) => interp.Eval("set ::who"), { interps: [this, other] });
+        const calls = [this, other].map((interp, i) => {
+            interp.Eval(`set ::who ${i}`);
+            return interp.Eval("::surftcl::js::call test.who");
+        });
+        other.delete();
+        calls.join(" ")
+    }
+} -cleanup {
+    unset ::who
+} -result {0 1}
+
+test interp-1.4 {a new interpreter starts with JSON and nothing else} -body {
+    js {
+        const other = new Interp();
+        const names = other.functionNames().join(" ");
+        const value = other.Eval("package require surftcl::json; surftcl::json get {[1,2]} 1");
+        other.delete();
+        names + " / " + value
+    }
+} -result {surftcl_json_get surftcl_json_extract surftcl_json_exists / 2}
+
+test interp-2.1 {a deleted interpreter says so} -body {
+    js {
+        const other = new Interp();
+        other.delete();
+        other.delete();
+        try { other.Eval("expr 1"); "no-throw" }
+        catch (e) { other.deleted + ": " + e.message }
+    }
+} -match glob -result {true: *deleted*}
+
+test interp-2.2 {an interpreter can be deleted by a function it is calling} -body {
+    js {
+        const other = new Interp();
+        new BridgedJsFunction("test.suicide", (interp) => { interp.delete(); return "last words" }, { interps: [other] });
+        let result;
+        try { result = other.Eval("::surftcl::js::call test.suicide") }
+        catch (e) { result = e.errorMessage }
+        [result, other.deleted, Interp.get(other._ptr) === other, this.Eval("expr 2+2")].join(" / ")
+    }
+} -match glob -result {* / true / false / 4}
+
+test interp-3.1 {an interpreter that Tcl creates can't reach JS until it is lent something} -setup {
+    set kid [interp create]
+} -body {
+    set before [$kid eval {catch {::surftcl::js::names}}]
+    interp alias $kid echo {} ::surftcl::js::call test.echo
+    list $before [$kid eval {echo hi}]
+} -cleanup {
+    interp delete $kid
+} -result {1 hi}
+
+# ----- the runtime a page boots into -----
+test boot-interp-1.1 {child interpreters find the script library} -body {
+    set kid [interp create]
+    $kid eval {list [expr {6 * 7}] [llength [info commands clock]]}
+} -cleanup {
+    interp delete $kid
+} -result {42 1}
+
+test boot-encoding-1.1 {the encodings in the library zip are reachable} -body {
+    encoding convertfrom shiftjis \x82\xa0
+} -result \u3042
+
+test boot-memory-1.1 {the heap grows past Emscripten's 16MB default} -body {
+    string length [string repeat x 20000000]
+} -result 20000000

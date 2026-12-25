@@ -2,8 +2,8 @@
 
 Status: **the browser owns and pumps the loop.** Tcl runs as a
 cooperative guest of the JS event loop: a custom notifier that never
-blocks, plus `emscripten_set_main_loop` driving
-`Tcl_DoOneEvent(TCL_DONT_WAIT)`. That is the whole current mechanism.
+blocks, and a turn for Tcl once a frame, or on a timeout when there are
+no frames. That is the whole current mechanism.
 
 The Asyncify tier that used to be documented here — the
 `::surftcl::js::yield` primitive, `interp.EvalAsync`, the JS-driven
@@ -14,36 +14,47 @@ so we resume cleanly rather than re-derive.
 
 ## Current mechanics (what's in the tree)
 
-Two files:
+Three files:
 
-- **`opt/surftclNotifier.c`** — installs, via `Tcl_SetNotifier` at the
+- **`src/surftclNotifier.c`** — installs, via `Tcl_SetNotifier` at the
   top of `main` (no Tcl-source patch), a notifier that refuses to
-  block. Almost all of it is stubs, deliberately: channel readability
-  lands on Tcl's generic event queue (surftcl channels queue it C-side
-  via `Tcl_QueueEvent`; reflected `chan postevent` does the same) and
-  `after` timers live on Tcl's own timer queue — both drained by
-  `Tcl_DoOneEvent` regardless of the platform notifier. The notifier's
-  only real job is to stop trying to wait.
-- **`opt/surftclAppInit.c`** — `main` installs the panic proc and the
-  notifier, claims stdin as a surftcl channel, mounts the library zip,
-  runs `Tcl_Init` + `SurfTcl_Init`, then registers
-  `SurfTclMainLoop` with `emscripten_set_main_loop(loop, 0, 0)`: the
-  browser calls it on every requestAnimationFrame tick, and it runs one
-  `Tcl_DoOneEvent(TCL_DONT_WAIT|TCL_ALL_EVENTS)`. (TODO recorded in the
-  code: flush the whole ready queue per tick instead of one event — if
-  Tcl events ever visibly lag the browser, the one-event-per-frame
-  cadence is the first suspect.)
+  block. Most events don't need it: surftcl channels put their
+  readability on Tcl's generic event queue with `Tcl_QueueEvent`
+  (reflected `chan postevent` does the same) and `after` timers live on
+  Tcl's own timer queue — both drained by `Tcl_DoOneEvent` regardless of
+  the platform notifier. What it does look after is anything with a file
+  descriptor, by asking `poll()` whenever Tcl looks for work. As on a
+  desktop, an ordinary file is always ready.
+- **`src/surftclAppInit.c`** — `SurfTcl_TakeTurn` runs
+  `Tcl_DoOneEvent(TCL_DONT_WAIT|TCL_ALL_EVENTS)` until there is nothing
+  left to do, or for 5 ms, whichever is sooner. The limit is there because
+  a `fileevent` on an ordinary file means the queue is never empty. It
+  can't interrupt an event: one slow handler still holds up the page. All
+  interpreters share this one queue. It returns how long until Tcl's next
+  timer, which the notifier learns by offering to wait: Tcl answers with
+  how long for.
+- **`js/surftcl-bootstrap.mjs`** — `takeTurn` calls that on every
+  requestAnimationFrame tick, and sets a timeout for the time it returned.
+  Anything else that enters Tcl from JS (an `Eval`, a channel write) asks
+  for a turn within 100 ms, since it may have scheduled something. While
+  there are frames they always come first, and the timeouts never fire.
+  Emscripten's own main loop has only one or the other.
 
 What this gives, concretely:
 
-- `after 1000 {puts hi}` fires on time with no page-side pump call —
-  the rAF loop services it.
+- `after 1000 {puts hi}` fires on time with no page-side pump call.
+- **Timers carry on in a hidden tab**, which draws no frames. They are as
+  punctual as the browser lets a page's timeouts be. That's within about a
+  second at first. Once a tab has been hidden for five minutes, Chrome runs
+  a timer that keeps rescheduling itself about once a minute, and that
+  holds back Tcl's other timers too, because they share the one timeout. A
+  lone `after` is still within a second. When Tcl is waiting for nothing,
+  it doesn't wake the page at all.
 - A `fileevent readable` on a reflected channel fires once the
-  readable event is posted and the queue is pumped (by the rAF loop, or
-  synchronously by Tcl's own `update`).
-- JS↔Tcl re-entrancy is synchronous and unrestricted (see the no-fence
-  section in CLAUDE.md); the pump dispatches handlers via Tcl's own
-  machinery.
+  readable event is posted and the queue is pumped (by Tcl's next turn,
+  or synchronously by its own `update`).
+- JS↔Tcl re-entrancy is synchronous and unrestricted, up to 100 levels
+  deep; the pump dispatches handlers via Tcl's own machinery.
 - **Blocking waits fail fast and honestly.** `vwait` on a JS-gated
   event raises `TCL EVENT NO_SOURCES` ("would wait forever")
   immediately instead of hanging the tab. That is the correct answer on
@@ -59,7 +70,11 @@ infinite busy-spin that hangs the page. -1 is the notifier's "can't
 wait, would deadlock" signal (the stock select notifier returns it for
 the no-fds/no-timeout case, tclSelectNotfy.c); it's what makes `vwait`
 fail fast. For a finite timeout (a poll, e.g. `TCL_DONT_WAIT` handing
-down a zero `Tcl_Time`), 0 is correct: we polled, nothing was ready.
+down a zero `Tcl_Time`), 0 is correct: we polled, and that's all.
+
+The same spin is waiting in the file handlers. A file that is always ready
+must not count as something happening while its last event is still queued,
+or a wait that ignores file events never gives up (`fileevent-2.2`).
 
 ### The idiom
 
@@ -76,7 +91,7 @@ loop. At some point this gets wrapped in something Promise-shaped on the
 JS side ("run this, resolve with the result"), but not before real
 developers have tried SurfTcl — the API doesn't get locked in early.
 
-## What the Tcl source actually says (verified against 9.0.3)
+## What the Tcl source actually says
 
 Reading `tcl/unix/tclSelectNotfy.c` + `generic/tclNotify.c` directly:
 
@@ -87,12 +102,12 @@ Reading `tcl/unix/tclSelectNotfy.c` + `generic/tclNotify.c` directly:
   notifier uses `pthread_kill` to wake the notifier thread" was wrong.)
 - **`pthread_kill` is only on the async-signal path.**
   `TclAsyncNotifier` uses it to *re-route an OS signal* to the notifier
-  thread for Tcl's async/trap machinery. `TCL_THREADS=0` is needed for
-  a **link-time** reason: with threads on, that signal path references
-  `pthread_kill`, which our non-`-pthread` Emscripten build doesn't
-  provide, so the link fails. Not a runtime wakeup dependency. A
-  self-pipe-fallback TIP is still worth filing upstream for "threads
-  but no signals" targets.
+  thread for Tcl's async/trap machinery. wasm has no signals, so that
+  code never runs, but it does have to link. Older Emscriptens had no
+  `pthread_kill` outside of a `-pthread` build, which is why SurfTcl used
+  to set `TCL_THREADS=0`. By 7.0.5 there is a stub, and Tcl 9.1 no longer
+  compiles with `TCL_THREADS=0`, so the build leaves threads on and Tcl
+  unpatched. Nothing starts one: creating a thread fails.
 - **The notifier is fully overridable without patching Tcl.**
   `Tcl_SetNotifier(Tcl_NotifierProcs *)` swaps all eight procs. The
   generic event-service layer above it — `Tcl_DoOneEvent(flags)`,
@@ -105,8 +120,8 @@ Reading `tcl/unix/tclSelectNotfy.c` + `generic/tclNotify.c` directly:
 Wire **just the channels** and let the bytestream be the abstraction
 everything else rides on. Application event channels are in-memory byte
 buffers exposed as `surftcl::chan` channels — a C channel type
-(`opt/surftclChan.c`), **no Emscripten pipes**: JS appends bytes
-(`Runtime.chan.attach(NAME).write(...)`), the C side queues the
+(`src/surftclChan.c`), **no Emscripten pipes**: JS appends bytes
+(`interp.channel(NAME).write(...)`), the C side queues the
 readable notification (`Tcl_QueueEvent` → `Tcl_NotifyChannel`), and the
 next pump fires the `fileevent`. DOM events, fetch responses, WebSocket
 frames, gamepad polls — all can dispatch into Tcl as bytes on a
@@ -115,13 +130,13 @@ they're just strings. (The first cut was a scripted reflected channel
 plus `chan postevent`; it moved to C on the chan-rework pass, which
 also made the byte path pointer+length clean.)
 
-**stdin is one of these now.** The Emscripten fd devices are
-never-blocking, and their only "no data" signal used to read as EOF —
-so on the same pass stdin became a surftcl channel installed via
-`Tcl_SetStdChannel` before anything acquires fd 0. `chan eof stdin` is
-honest and `fileevent readable stdin` fires like any other channel
-event. stdout/stderr stay on `FS.init` devices: write-only streams
-don't suffer the conflation. See the Stdio section of CLAUDE.md.
+**stdin, stdout and stderr are these too**, installed via
+`Tcl_SetStdChannel` before Tcl acquires any of its own. The Emscripten fd
+devices are never-blocking, and their only "no data" signal reads as EOF;
+as a surftcl channel, `chan eof stdin` is honest and `fileevent readable
+stdin` fires like any other channel event. For output, the devices hand
+over one byte at a time, and JS had to work out where the characters and
+the lines were. A channel hands over whatever Tcl flushed.
 
 ## The Asyncify era — built, proven, removed (retrospective)
 
@@ -133,7 +148,7 @@ What existed at the peak (all deleted from the tree now):
   (`ccall {async:true}`); sync `Eval` kept alongside for re-entrant
   paths.
 - `SurfTcl_ServiceEvents` — the explicit JS-driven pump (superseded by
-  `emscripten_set_main_loop`).
+  `emscripten_set_main_loop`, and that by `SurfTcl_TakeTurn`).
 - The pure-Tcl `update` wrapper (`rename update; proc update {…}
   {OLD::update; js::yield}`) as the "let the substrate breathe" idiom.
 - A dedicated node harness (`tests/run-async.mjs`) that drove all of it,
@@ -187,9 +202,9 @@ Verified against `tclExecute.c` during the spike; mechanism-independent:
   in use") on exactly that. The guard is a single flag, not a wall:
   refuse to suspend while another evaluation is already suspended
   ("defer with `after`").
-- **JS-entry `SurfTcl_Eval` forces `TCL_EVAL_GLOBAL`** so a re-entrant
+- **JS-entry `SurfTcl_EvalObj` forces `TCL_EVAL_GLOBAL`** so a re-entrant
   eval during a suspension doesn't inherit the parked proc's locals.
-  This survives in `opt/surftcl.c` today — it's correct regardless
+  This survives in `src/surftcl.c` today — it's correct regardless
   (a JS-initiated evaluation is a fresh top-level call), and it's
   already in place for the JSPI era.
 - The `update`-wrapper integration layer is pure Tcl (six lines); what
@@ -202,37 +217,51 @@ Verified against `tclExecute.c` during the spike; mechanism-independent:
   as going async. Keeping a sync `Eval` alongside remained necessary —
   re-entrant bridge calls must hand a string back synchronously.
 
-## Runaway loops — the cooperative-model weakness (pre-release must-fix)
+## Runaway loops: the time limit
 
 A Tcl loop that never returns to the browser (`while 1 {puts lol}`)
 freezes the whole tab: the single thread is held, the JS loop can't
-turn. Confirmed in-browser. This is the inherent cost of cooperative
-scheduling.
+turn. This is the inherent cost of cooperative scheduling. A JS watchdog
+can't catch it, because its timer is frozen by the loop it would watch.
 
-A JS watchdog can't catch it (the timer is frozen by the loop it would
-watch). But Tcl preempts *itself*: `Tcl_LimitCheck` (tclInterp.c:3441)
-**polls** the wall clock at command-granularity checkpoints during
-execution and raises a catchable `TCL LIMIT TIME` error when an `interp
-limit … -time` deadline passes — no event loop needed, so it works
-mid-freeze; the loop unwinds and control returns to JS. The tab
-recovers: "your script was stopped," not "close the tab." (Fires at Tcl
-command boundaries — a pure-C loop wouldn't checkpoint.)
+But Tcl can stop *itself*. It checks an interpreter's limits as it runs,
+and `src/surftclLimit.c` gives every interpreter a time limit with a
+handler that asks JS whether the time is up. If so, the script unwinds
+with a `TCL LIMIT TIME` error that it can't `catch`, and the interpreter
+is fine again for the next one. From an `Eval` the page gets a
+`TclException`; in an event it goes to `interp bgerror`, like any other
+error there.
 
-Of the two complementary fixes previously planned, only one survives
-the Asyncify removal for now:
+- **`interp.timeLimit`** is how long one call into that interpreter may
+  hold up the page, in ms. It's 10 seconds unless the page says otherwise,
+  and `Infinity` turns it off. Tcl's own child interpreters go by their
+  parent's.
+- **Each call into Tcl has its own clock**, one inside another. If one
+  interpreter spends 30 seconds of its 60 and then something calls a
+  second one, that one still gets all of its 10.
+- **Time spent in JS counts**, or `while 1 {js::call ...}` would run for
+  far too long. A single stretch of more than a second doesn't: that's
+  somebody reading an `alert()`, or a breakpoint.
+- **It works between commands**, not inside one. `after 60000` with no
+  script, or a regexp that takes a minute, runs to its end first. Tcl
+  asks once every 50 commands or so, which means that a loop of slow ones
+  overruns. After a `js::call` it always asks.
+- **`vwait` on a timer** keeps the page waiting too, and gives up when
+  the time is up. That error is the usual "would wait forever".
+- **A limit set by a script** on a child, with `interp limit`, replaces
+  this one, and `interp limit` reports ours as 0 seconds.
 
-- **Hard time limit** (`Tcl_LimitSetTime`) as the backstop — still
-  fully viable, needs no suspension primitive. Tune below the browser's
-  own ~10–15s unresponsive dialog vs. tolerance for legit long
-  computations; pair with the honest `supportURL` error surface.
-- **Throttled implicit yield on stdout/stderr write** — needed the
-  yield primitive; off the table until the JSPI tier.
+The obvious design is the wrong one: giving the interpreter a deadline
+with `Tcl_LimitSetTime` before each `Eval`. `interp create` copies its
+parent's deadline into the child, which then stops working for good as
+soon as that has passed.
 
-(The Asyncify-era spike also proved the fancier variants — a limit
-handler that yields and re-arms to keep a long command alive, and
-`interp cancel -unwind` as an uncatchable halt pseudo-signal. Those
-patterns are pinned in `tests/run-async.mjs`, which no longer runs —
-keep it in git history for when suspension returns.)
+The other fix once planned, a throttled implicit yield on stdout/stderr
+writes, needed the yield primitive, and is off the table until the JSPI
+tier. So are the fancier variants proven in the Asyncify era: a limit
+handler that yields and re-arms to keep a long command alive, and `interp
+cancel -unwind` as an uncatchable halt pseudo-signal. They're in
+`tests/run-async.mjs`, in the git history.
 
 ## Deferred (worker mode + shared state)
 

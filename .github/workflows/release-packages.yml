@@ -1,26 +1,15 @@
 # Rolling "bleeding-edge" package release.
 #
-# Builds the first-party package zips (ext/build/wacl-*.zip) and
-# publishes them to a single, continuously-overwritten pre-release
-# tagged `unstable-bleeding`. The point is a set of STABLE DOWNLOAD URLs
-# that always serve the latest build:
+# Builds the first-party package zips (build/surftcl-*.zip) and publishes
+# them to a single, continuously-overwritten pre-release tagged
+# `unstable-bleeding`, so that these URLs always serve the latest build:
 #
-#     https://github.com/dther/surftcl/releases/download/unstable-bleeding/wacl-dom.zip
-#     https://github.com/dther/surftcl/releases/download/unstable-bleeding/wacl-json.zip
-#     https://github.com/dther/surftcl/releases/download/unstable-bleeding/wacl-chan.zip
+#     https://github.com/dther/wacl/releases/download/unstable-bleeding/surftcl-dom.zip
+#     https://github.com/dther/wacl/releases/download/unstable-bleeding/surftcl-json.zip
 #
-# These are explicitly NOT for general downstream use — the tag name,
-# the "pre-release" flag, and the release notes all say so. When a real
-# downstream exists we add a separate versioned-release workflow (tagged
-# vX.Y, immutable assets); the demo will point at THOSE by default and
-# keep a clearly-marked corner for trying the bleeding edge. This
-# channel is the bleeding edge.
-#
-# Consuming a zip (until the JS `surftcl::mount` bridge lands, this is
-# the Tcl-side shape):
-#     tcl::zipfs::mount /path/to/wacl-dom.zip //zipfs:/pkg/wacl-dom
-#     lappend auto_path //zipfs:/pkg/wacl-dom
-#     package require surftcl::dom
+# These are explicitly NOT for general downstream use — the tag name, the
+# "pre-release" flag, and the release notes all say so. Versioned releases
+# (tagged vX.Y, immutable assets) will be a separate workflow.
 #
 # Triggers: manual dispatch, and push to master. To also publish from a
 # development branch, add it under `push: branches:` — the rolling tag
@@ -44,14 +33,14 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Build package zips
-        run: make -C ext
+        run: make packages
 
       - name: Publish rolling pre-release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cat > /tmp/notes.md <<'NOTES'
-          Continuously-overwritten build of the first-party wacl-* packages,
+          Continuously-overwritten build of the first-party SurfTcl packages,
           straight off the development branch. **Unstable by design — do not
           depend on these for anything real.** The download URLs are stable
           but their contents change without notice or versioning.
@@ -60,10 +49,11 @@ jobs:
           once there is a downstream to stabilise for; use those when they
           exist.
 
-          To load a package (Tcl side):
+          SurfTcl already embeds these packages; load one from here only to try
+          a newer build of it (Tcl side):
 
-              tcl::zipfs::mount /path/to/wacl-dom.zip //zipfs:/pkg/wacl-dom
-              lappend auto_path //zipfs:/pkg/wacl-dom
+              tcl::zipfs::mount /path/to/surftcl-dom.zip //zipfs:/pkg/surftcl-dom
+              lappend auto_path //zipfs:/pkg/surftcl-dom
               package require surftcl::dom
           NOTES
 
@@ -72,7 +62,7 @@ jobs:
           # next create re-points it; || true keeps the first-ever run
           # (nothing to delete) from failing.
           gh release delete unstable-bleeding --yes --cleanup-tag || true
-          gh release create unstable-bleeding ext/build/*.zip \
+          gh release create unstable-bleeding build/surftcl-*.zip \
             --target "$GITHUB_SHA" \
             --prerelease \
             --title "Bleeding-edge packages (testing only — not for general use)" \

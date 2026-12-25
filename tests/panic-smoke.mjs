@@ -2,47 +2,30 @@
 // Panic smoke test. Runs as its own process because a Tcl_Panic abandons
 // the wasm stack — the module instance is dead afterwards, which is the
 // documented TclPanic contract. Asserts that a panic raised in C surfaces
-// in JS as a TclPanic (not an opaque wasm abort) with the message intact.
+// in JS as a TclPanic with the message intact, even when Tcl was in the
+// middle of a [catch], and that the runtime refuses to carry on after it.
 //
 // Usage:  node tests/panic-smoke.mjs   (or `make test`, which builds first)
 
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import assert from 'node:assert/strict';
+import { TclPanic, default as SurfTcl } from '../build/surftcl-bootstrap.mjs';
 
-const here    = path.dirname(fileURLToPath(import.meta.url));
-const demoDir = path.resolve(here, '..', 'wacl-minimal-demo');
+SurfTcl.stdout.onText = () => {};
+SurfTcl.stderr.onText = () => {};
+const reported = [];
+SurfTcl.onError = (context, error) => reported.push([context, error]);
 
-const bootstrap = path.join(demoDir, 'surftcl-bootstrap.mjs');
-if (!fs.existsSync(bootstrap)) {
-  console.error('missing built module in wacl-minimal-demo/ — run `make` first');
-  process.exit(2);
-}
+const interp = new SurfTcl.Interp();
+new SurfTcl.BridgedJsFunction('panic', () => {
+  const message = new SurfTcl.__JsStringTclObj('smoke test panic');
+  SurfTcl.Module._SurfTcl_Panic(message.ptr);
+}, { interps: [interp] });
 
-const surftcl = await import(pathToFileURL(bootstrap));
-const { TclPanic } = surftcl;
-const interp = surftcl.default;
-interp.stdout.sink = () => {};
-interp.stderr.sink = () => {};
+const isPanic = (text) => (e) => e instanceof TclPanic && e.message.includes(text);
+assert.throws(() => interp.Eval('catch {::surftcl::js::call panic}'), isPanic('smoke test panic'));
+assert.equal(reported.length, 1);
+assert.equal(reported[0][0], 'panic');
+assert.throws(() => interp.Eval('expr {1 + 1}'), isPanic('Reload the page'));
 
-let caught = null;
-try {
-  interp.Module.ccall('SurfTcl_Panic', null, ['string'], ['smoke test panic']);
-} catch (e) {
-  caught = e;
-}
-
-if (caught === null) {
-  console.error('SurfTcl_Panic returned instead of throwing');
-  process.exit(1);
-}
-if (!(caught instanceof TclPanic)) {
-  console.error('panic did not surface as TclPanic: ' + caught);
-  process.exit(1);
-}
-if (!String(caught.message).includes('smoke test panic')) {
-  console.error('panic message lost: ' + caught.message);
-  process.exit(1);
-}
-console.log('panic smoke: TclPanic surfaced with message intact');
+console.log('panic smoke: ok');
 process.exit(0);
