@@ -63,6 +63,8 @@ Put the four files that `make` leaves in `build/` (`surftcl-bootstrap.mjs`,
   interpreters as you like.
 - The event loop. `after 5000 {puts "hello"}` does what you'd expect, even in a
   tab that's in the background.
+- Stopping a script that won't stop. `while 1 {}` is an error after 10 seconds,
+  instead of a frozen tab. `interp.timeLimit = 60_000` gives an interpreter longer.
 - Giving Tcl files, as a zip: `SurfTcl.loadZip(bytes, "app")` puts them under
   `//zipfs:/app`. Tcl's own `open` works too, on files that last until the page is
   closed.

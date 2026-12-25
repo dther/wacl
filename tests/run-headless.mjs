@@ -22,6 +22,7 @@ SurfTcl.stdout.onText = (t) => process.stdout.write(t);
 SurfTcl.stderr.onText = (t) => process.stderr.write(t);
 
 const interp = new SurfTcl.Interp();
+interp.timeLimit = Infinity;
 GrantEval(interp);
 
 const zip = fs.readFileSync(path.join(path.dirname(bootstrap), 'tests.zip'));

@@ -217,37 +217,51 @@ Verified against `tclExecute.c` during the spike; mechanism-independent:
   as going async. Keeping a sync `Eval` alongside remained necessary —
   re-entrant bridge calls must hand a string back synchronously.
 
-## Runaway loops — the cooperative-model weakness (pre-release must-fix)
+## Runaway loops: the time limit
 
 A Tcl loop that never returns to the browser (`while 1 {puts lol}`)
 freezes the whole tab: the single thread is held, the JS loop can't
-turn. Confirmed in-browser. This is the inherent cost of cooperative
-scheduling.
+turn. This is the inherent cost of cooperative scheduling. A JS watchdog
+can't catch it, because its timer is frozen by the loop it would watch.
 
-A JS watchdog can't catch it (the timer is frozen by the loop it would
-watch). But Tcl preempts *itself*: `Tcl_LimitCheck` (tclInterp.c:3441)
-**polls** the wall clock at command-granularity checkpoints during
-execution and raises a catchable `TCL LIMIT TIME` error when an `interp
-limit … -time` deadline passes — no event loop needed, so it works
-mid-freeze; the loop unwinds and control returns to JS. The tab
-recovers: "your script was stopped," not "close the tab." (Fires at Tcl
-command boundaries — a pure-C loop wouldn't checkpoint.)
+But Tcl can stop *itself*. It checks an interpreter's limits as it runs,
+and `src/surftclLimit.c` gives every interpreter a time limit with a
+handler that asks JS whether the time is up. If so, the script unwinds
+with a `TCL LIMIT TIME` error that it can't `catch`, and the interpreter
+is fine again for the next one. From an `Eval` the page gets a
+`TclException`; in an event it goes to `interp bgerror`, like any other
+error there.
 
-Of the two complementary fixes previously planned, only one survives
-the Asyncify removal for now:
+- **`interp.timeLimit`** is how long one call into that interpreter may
+  hold up the page, in ms. It's 10 seconds unless the page says otherwise,
+  and `Infinity` turns it off. Tcl's own child interpreters go by their
+  parent's.
+- **Each call into Tcl has its own clock**, one inside another. If one
+  interpreter spends 30 seconds of its 60 and then something calls a
+  second one, that one still gets all of its 10.
+- **Time spent in JS counts**, or `while 1 {js::call ...}` would run for
+  far too long. A single stretch of more than a second doesn't: that's
+  somebody reading an `alert()`, or a breakpoint.
+- **It works between commands**, not inside one. `after 60000` with no
+  script, or a regexp that takes a minute, runs to its end first. Tcl
+  asks once every 50 commands or so, which means that a loop of slow ones
+  overruns. After a `js::call` it always asks.
+- **`vwait` on a timer** keeps the page waiting too, and gives up when
+  the time is up. That error is the usual "would wait forever".
+- **A limit set by a script** on a child, with `interp limit`, replaces
+  this one, and `interp limit` reports ours as 0 seconds.
 
-- **Hard time limit** (`Tcl_LimitSetTime`) as the backstop — still
-  fully viable, needs no suspension primitive. Tune below the browser's
-  own ~10–15s unresponsive dialog vs. tolerance for legit long
-  computations; pair with the honest `supportURL` error surface.
-- **Throttled implicit yield on stdout/stderr write** — needed the
-  yield primitive; off the table until the JSPI tier.
+The obvious design is the wrong one: giving the interpreter a deadline
+with `Tcl_LimitSetTime` before each `Eval`. `interp create` copies its
+parent's deadline into the child, which then stops working for good as
+soon as that has passed.
 
-(The Asyncify-era spike also proved the fancier variants — a limit
-handler that yields and re-arms to keep a long command alive, and
-`interp cancel -unwind` as an uncatchable halt pseudo-signal. Those
-patterns are pinned in `tests/run-async.mjs`, which no longer runs —
-keep it in git history for when suspension returns.)
+The other fix once planned, a throttled implicit yield on stdout/stderr
+writes, needed the yield primitive, and is off the table until the JSPI
+tier. So are the fancier variants proven in the Asyncify era: a limit
+handler that yields and re-arms to keep a long command alive, and `interp
+cancel -unwind` as an uncatchable halt pseudo-signal. They're in
+`tests/run-async.mjs`, in the git history.
 
 ## Deferred (worker mode + shared state)
 

@@ -165,6 +165,7 @@ Promise.all([
   SurfTcl.stderr.onText = (t) => appendLog(t, true);
 
   const interp = new SurfTcl.Interp();
+  interp.timeLimit = Infinity;  // All the suites run in one go.
   // The suites define the JS functions they test from the inside.
   GrantEval(interp);
   Object.assign(window, { SurfTcl, interp });

@@ -71,13 +71,58 @@ export class TclPanic extends Error {
 // nothing on that side can be trusted afterwards.
 let fatal = null;
 
-function enterTcl(call) {
+// `interp` is whose time limit applies. Without one, it's up to each
+// interpreter that has something to do.
+function enterTcl(call, interp = null) {
   if (fatal) {
     throw new TclPanic("SurfTcl stopped after an earlier fatal error. Reload the page.", { cause: fatal });
   }
+  backToTcl();
+  const outer = clock;
+  clock = { interp, start: countedTime(), stopped: false };
   try { return call(); }
   catch (e) { throw fatal = e; }
-  finally { takeTurnWithin(SOON); }   // There may be something new to do.
+  finally {
+    if (clock.stopped && !fatal) Module._SurfTcl_ResumeStopped();
+    clock = outer;
+    leavingTcl();
+    takeTurnWithin(SOON);  // There may be something new to do.
+  }
+}
+
+// TIME LIMIT -----------------------------------------------------------------
+
+// A runaway script freezes the page, and only Tcl itself can stop it. As it goes
+// along, it asks here whether its time is up (src/surftclLimit.c).
+//
+// There's a clock for each call into Tcl, one inside another. It keeps running
+// while Tcl calls the page's functions, or a loop that does so would last far
+// too long. But an alert() stays up until somebody closes it, and that isn't the
+// script's fault. So a stretch of JS as long as that isn't counted.
+const DIALOG = 1000;  // ms
+
+let clock = { interp: null, start: Infinity };
+let leftTcl = 0, notCounted = 0;
+
+const countedTime = () => performance.now() - notCounted;
+
+function leavingTcl() { leftTcl = performance.now(); }
+
+function backToTcl() {
+  const away = performance.now() - leftTcl;
+  if (away > DIALOG) notCounted += away;
+}
+
+// ptr is the interpreter that's running, or 0 if Tcl can't tell, which is when it
+// waits for an event. One that got there by way of another's Eval, through
+// [update], has whichever limit is longer.
+function outOfTime(ptr) {
+  let limit = clock.interp?.timeLimit ?? 0;
+  if (ptr !== 0) limit = Math.max(limit, Interp.get(ptr)?.timeLimit ?? Infinity);
+  else if (!clock.interp) limit = Math.max(...Array.from(Interp._live.values(), (interp) => interp.timeLimit));
+  const up = countedTime() - clock.start > limit;
+  clock.stopped ||= up;
+  return up;
 }
 
 // EVENT LOOP -----------------------------------------------------------------
@@ -249,11 +294,19 @@ export class Interp {
 
   deleted = false;
 
+  // How long one call into this interpreter may hold up the page, in ms. After
+  // that the script is stopped, with a "time limit exceeded" error that it can't
+  // catch. That includes the time spent in whatever it calls, but not in waiting
+  // for someone to close an alert(). Set it to Infinity for no limit.
+  //
+  // An interpreter made by Tcl's [interp create] goes by its parent's.
+  timeLimit = 10_000;
+
   constructor() {
-    this._ptr = enterTcl(() => Module._Tcl_CreateInterp());
+    this._ptr = enterTcl(() => Module._SurfTcl_CreateInterp());
     Interp._live.set(this._ptr, this);
     for (const bridged of JsonFunctions) bridged.grant(this);
-    const code = enterTcl(() => Module._SurfTcl_AppInit(this._ptr));
+    const code = enterTcl(() => Module._SurfTcl_AppInit(this._ptr), this);
     if (code !== TclResult.CODES.ok) {
       const e = exceptionFrom(this._ptr, code);
       this.delete();
@@ -274,7 +327,7 @@ export class Interp {
     Module._Tcl_Preserve(ptr);
     try {
       let code = withTclObj(script, (obj) =>
-        enterTcl(() => Module._SurfTcl_EvalObj(ptr, obj)));
+        enterTcl(() => Module._SurfTcl_EvalObj(ptr, obj), this));
       // There's nothing left to [return] from, so what counts is its -code.
       if (code === TclResult.CODES.return) {
         code = Number(returnOptions(ptr, code, "-code")[0]);
@@ -290,7 +343,7 @@ export class Interp {
   delete() {
     if (this.deleted) return;
     this.deleted = true;
-    enterTcl(() => Module._Tcl_DeleteInterp(this._ptr));
+    enterTcl(() => Module._Tcl_DeleteInterp(this._ptr), this);
   }
 
   functionNames() {
@@ -422,7 +475,9 @@ export class BridgedJsFunction {
 
     let ret;
     try {
-      ret = bridged.fn(interp, ...args);
+      leavingTcl();
+      try { ret = bridged.fn(interp, ...args); }
+      finally { backToTcl(); }
     } catch (e) {
       if (fatal) throw e;
 
@@ -593,6 +648,7 @@ export class BridgeChannel {
   // callback goes to the failure surface instead. Should that fail as well, the
   // console is all that's left, since nothing may be thrown through C.
   _deliver(bytes) {
+    leavingTcl();
     try {
       this.onData?.(bytes);
       // Tcl may have stopped halfway through a character.
@@ -605,6 +661,8 @@ export class BridgeChannel {
         if (fatal) throw e;
         console.error(e);
       }
+    } finally {
+      backToTcl();
     }
   }
 
@@ -700,7 +758,7 @@ const SurfTcl = {
     const copy = enterTcl(() => Module._Tcl_AttemptAlloc(bytes.length));
     if (copy === 0) throw new Error(`loadZip: not enough memory for ${bytes.length} bytes`);
     Module.HEAPU8.set(bytes, copy);
-    const interp = enterTcl(() => Module._Tcl_CreateInterp());  // for the result
+    const interp = enterTcl(() => Module._SurfTcl_CreateInterp());  // for the result
     try {
       const code = withTclObj(mountPoint, (obj) => enterTcl(() =>
         Module._TclZipfs_MountBuffer(interp, copy, bytes.length, Module._SurfTcl_GetObjRep(obj), 1)));
@@ -755,6 +813,7 @@ const SurfTcl = {
 
   // For the C side, which has no other way to reach into this module.
   tclObjToString,
+  _outOfTime: outOfTime,
   _panicked(message) {
     fatal = new TclPanic(message);
     try { this.onError("panic", fatal); } catch {}

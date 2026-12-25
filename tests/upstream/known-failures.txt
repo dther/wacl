@@ -3,6 +3,9 @@
 #
 # event-13.2, event-14.2 and timer-15.8 depend on timing, and pass now and then.
 # Put them back if an update drops them.
+#
+# interp-35.12 and interp-35.13 expect a new interpreter to have no time limit.
+# Ours do: see src/surftclLimit.c.
 aaa_exit.test exit-1.1
 aaa_exit.test exit-1.2
 chan.test chan-16.9
@@ -97,6 +100,8 @@ httpProxy.test httpProxy-4.1.1
 httpProxy.test httpProxy-5.1.0
 httpProxy.test httpProxy-5.1.1
 init.test InitAutoPath-1.0
+interp.test interp-35.12
+interp.test interp-35.13
 io.test io-29.34
 io.test io-29.35
 io.test io-29.36.1

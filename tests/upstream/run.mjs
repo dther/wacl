@@ -41,6 +41,7 @@ async function runOne(file) {
 
   // Without [exec], tests that would start a process are skipped, not failed.
   const interp = new SurfTcl.Interp();
+  interp.timeLimit = Infinity;
   interp.Eval(`
     file copy ${zip} /tcltests
     zipfs unmount ${zip}

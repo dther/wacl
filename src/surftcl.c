@@ -120,12 +120,15 @@ EM_JS(int, RevokeBridgedJsFunction, (Tcl_Interp *interpPtr, Tcl_Obj *handle), {
 static int
 JsCallCmd(void *clientData, Tcl_Interp *interp, int objc, Tcl_Obj *const objv[])
 {
+    int code;
+
     (void) clientData;
     if (objc < 2) {
         Tcl_WrongNumArgs(interp, 1, objv, "name ?arg ...?");
         return TCL_ERROR;
     }
-    return CallBridgedJsFunction(interp, objc - 1, objv + 1);
+    code = CallBridgedJsFunction(interp, objc - 1, objv + 1);
+    return SurfTcl_CheckLimit(interp) == TCL_OK ? code : TCL_ERROR;
 }
 
 static int

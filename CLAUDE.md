@@ -23,7 +23,7 @@ Source `emsdk_env.sh` first. Emscripten 7.0.5 is the version we test with. If
 it's missing, clone `emscripten-core/emsdk` and install that.
 
     make                  build/ (about 40 seconds from nothing)
-    make test             our suites under node, the main loop, and panics
+    make test             our suites under node, then what they can't test
     make test-upstream    Tcl's own suite, compared with known-failures.txt
     make surftcl-demo     copy the site into ../surftcl-demo
 
@@ -47,7 +47,7 @@ A page makes interpreters, and grants each one the JS functions it may call:
 The class comments in `surftcl-bootstrap.mjs` are the API documentation.
 
 - **Interpreters share nothing** except stdio and the file system. There is no
-  main interpreter, and no global state in C. One made by Tcl's `interp create`
+  main interpreter, so nothing in C may assume one. One made by Tcl's `interp create`
   can't reach JS unless its parent lends it something with `interp alias`.
 - **Tcl can give up a grant but never obtain one.** The intended shape of an app
   is bootstrap-then-seal: grant `eval`, load the packages that install JS, then
@@ -56,6 +56,8 @@ The class comments in `surftcl-bootstrap.mjs` are the API documentation.
   for something only the page could supply is an immediate error. Tcl gets a
   turn once a frame, of about 5 ms. A hidden tab has no frames, so there Tcl
   gets one when its next timer is due. See `docs/event-loop.md`.
+- **A script that holds up the page is stopped** after `interp.timeLimit`, which
+  is 10 seconds by default (`src/surftclLimit.c`). The test runners turn it off.
 - **stdin, stdout and stderr are channels owned by the page**, the same kind that
   `surftcl::chan open` makes (`src/surftclChan.c`). Emscripten's devices can't
   tell "nothing yet" from end-of-file.

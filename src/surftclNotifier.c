@@ -165,6 +165,10 @@ SurfTclWaitForEvent(const Tcl_Time *timePtr)
         }
         return -1;
     }
+    /* Told to wait for a timer, Tcl comes straight back until it's due. */
+    if (timePtr != NULL && (timePtr->sec || timePtr->usec) && SurfTcl_OutOfTime()) {
+        return -1;
+    }
     if (QueueReadyFiles() == 0 && timePtr == NULL) {
         // DEFER(better errors) "would wait forever" is the default error,
 	// but the caller would benefit from receiving a more detailed error message

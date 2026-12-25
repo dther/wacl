@@ -4,18 +4,11 @@ Ideas that have been thought about and deliberately not started. Nothing here is
 a promise, and nothing here should be built without asking dther first. Fuller
 versions of most of them are in the history of `CLAUDE.md`.
 
-## Before the alpha
-
-- **Stopping a runaway script.** `while 1 {}` freezes the tab. Tcl can interrupt
-  itself with a time limit (`Tcl_LimitSetTime`), checked between commands, which
-  turns the freeze into an error. It should trip before the browser's own "page
-  unresponsive" dialog, at around 10 to 15 seconds. More in `event-loop.md`.
-
 ## Packaging
 
 - **One zip for desktop and web.** Mount an `app.zip` (`SurfTcl.loadZip` does
-  that much) and run its `main.tcl`, as a desktop Tcl does with a zip appended to it. An app that works in `wish`
-  should work here unchanged.
+  that much) and run its `main.tcl`, as a desktop Tcl does with a zip appended to
+  it. An app that works in `wish` should work here unchanged.
 - **`surftcl::mount URL MOUNTPOINT`** is the whole of the planned interface for
   getting packages. No registry, no resolver, no lock files: if you don't use
   it, you shouldn't pay for it, and a package manager hides costs.
